@@ -360,7 +360,12 @@ describe("BriefReady Frontend Workflows", () => {
     expect(screen.getByText("Evidence Verification Audit Table")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Decisions" }));
-    expect(screen.getByText(/Payment Gateway Provider/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        name: "Payment Gateway Provider",
+        exact: true,
+      })
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Contradictions" }));
     expect(screen.getByText(/Potential contradiction — needs review/i)).toBeInTheDocument();
