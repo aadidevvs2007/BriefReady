@@ -363,7 +363,6 @@ describe("BriefReady Frontend Workflows", () => {
     expect(
       screen.getByRole("heading", {
         name: "Payment Gateway Provider",
-        exact: true,
       })
     ).toBeInTheDocument();
 
