@@ -1,0 +1,237 @@
+"""Pydantic schemas for BriefReady requests, intelligence outputs, and responses."""
+
+from typing import List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
+
+
+ClassificationStatus = Literal["CONFIRMED", "UNCLEAR", "MISSING"]
+PriorityLevel = Literal["HIGH", "MEDIUM", "LOW"]
+RequirementCategory = Literal[
+    "objective",
+    "deliverable",
+    "functional",
+    "design",
+    "technical",
+    "scope",
+    "deadline",
+    "quantitative",
+    "responsibility",
+    "quality",
+    "dependency",
+    "other",
+]
+ProjectDomain = Literal[
+    "website",
+    "ecommerce",
+    "mobile_app",
+    "software_platform",
+    "general",
+]
+
+MAX_REQUEST_CHARS = 12000
+
+
+class EvidenceMatch(BaseModel):
+    """Exact character span within the original submitted request."""
+
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    matched_text: str
+
+
+class Requirement(BaseModel):
+    """Extracted project requirement with verified source evidence."""
+
+    id: str
+    title: str
+    description: str
+    category: RequirementCategory = "other"
+    status: ClassificationStatus
+    proposed_status: ClassificationStatus
+    evidence_quote: Optional[str] = None
+    evidence_matches: List[EvidenceMatch] = Field(default_factory=list)
+    evidence_verified: bool = False
+    verification_note: Optional[str] = None
+    explanation: str
+    priority: Optional[PriorityLevel] = None
+    manually_reviewed: bool = False
+
+
+class MissingDecision(BaseModel):
+    """Unresolved project decision that is absent or insufficiently specified."""
+
+    id: str
+    title: str
+    category: str
+    reason: str
+    priority: PriorityLevel
+    priority_reason: str
+    suggested_question: str
+    related_requirement_ids: List[str] = Field(default_factory=list)
+
+
+class VagueTerm(BaseModel):
+    """Ambiguous phrase detected in the request requiring contextual evaluation."""
+
+    id: str
+    term: str
+    evidence_quote: str
+    evidence_matches: List[EvidenceMatch] = Field(default_factory=list)
+    needs_clarification: bool
+    reason: str
+    suggested_clarification: str
+    related_requirement_ids: List[str] = Field(default_factory=list)
+
+
+class ContradictionEvidence(BaseModel):
+    """Verified evidence supporting one side of a potential contradiction."""
+
+    requirement_id: str
+    quote: str
+    evidence_matches: List[EvidenceMatch] = Field(default_factory=list)
+
+
+class Contradiction(BaseModel):
+    """Candidate conflict between extracted requirements requiring human review."""
+
+    id: str
+    description: str
+    requirement_ids: List[str]
+    supporting_evidence: List[ContradictionEvidence] = Field(default_factory=list)
+    suggested_resolution_question: str
+    needs_human_review: bool = True
+    status_label: str = "Potential contradiction — needs review"
+
+
+class DependencyEdge(BaseModel):
+    """Dependency relationship explaining how one unresolved decision affects another."""
+
+    id: str
+    source_id: str
+    source_label: str
+    target_id: str
+    target_label: str
+    relationship: str
+    impact_explanation: str
+
+
+class ClarificationQuestion(BaseModel):
+    """Prioritised plain-language question tied to an unresolved decision."""
+
+    id: str
+    question: str
+    reason: str
+    priority: PriorityLevel
+    related_decision_id: Optional[str] = None
+    related_requirement_ids: List[str] = Field(default_factory=list)
+    suggested_options: List[str] = Field(default_factory=list)
+
+
+class DeliverableChecklistItem(BaseModel):
+    """Structured deliverable checklist item derived from validated scope."""
+
+    id: str
+    title: str
+    confirmed: bool
+    status_label: str
+    source_requirement_id: Optional[str] = None
+    completed: bool = False
+
+
+class GeneratedBrief(BaseModel):
+    """Structured editable brief assembled deterministically from validated data."""
+
+    project_overview: str
+    project_objectives: List[str] = Field(default_factory=list)
+    confirmed_requirements: List[str] = Field(default_factory=list)
+    confirmed_deliverables: List[str] = Field(default_factory=list)
+    functional_features: List[str] = Field(default_factory=list)
+    constraints_and_deadlines: List[str] = Field(default_factory=list)
+    responsibilities: List[str] = Field(default_factory=list)
+    outstanding_decisions: List[str] = Field(default_factory=list)
+    draft_acceptance_criteria_suggestions: List[str] = Field(default_factory=list)
+    optional_ai_suggestions: List[str] = Field(default_factory=list)
+    traceability_notes: List[str] = Field(default_factory=list)
+
+
+class AnalysisCounts(BaseModel):
+    """Real analysis counts derived directly from validated outputs."""
+
+    confirmed_requirements: int = 0
+    unclear_requirements: int = 0
+    missing_decisions: int = 0
+    potential_contradictions: int = 0
+
+
+class AnalysisRequest(BaseModel):
+    """Incoming request payload for project-request analysis."""
+
+    original_request: str
+    optional_project_type: Optional[str] = None
+
+    @field_validator("original_request")
+    @classmethod
+    def validate_original_request(cls, value: str) -> str:
+        """Preserve original spacing/text while rejecting empty or oversized inputs."""
+        if not value or not value.strip():
+            raise ValueError("Project request cannot be empty or whitespace-only.")
+        if len(value) > MAX_REQUEST_CHARS:
+            raise ValueError(
+                f"Project request exceeds the maximum limit of {MAX_REQUEST_CHARS} characters."
+            )
+        return value
+
+    @field_validator("optional_project_type")
+    @classmethod
+    def normalize_project_type(cls, value: Optional[str]) -> Optional[str]:
+        """Normalize blank optional project type strings to None."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
+
+
+class AnalysisResponse(BaseModel):
+    """Complete structured intelligence payload returned to the frontend."""
+
+    analysis_id: str
+    mode: Literal["live_gemini", "sample_demo"] = "live_gemini"
+    model_used: Optional[str] = None
+    original_request: str
+    project_type: str
+    project_summary: str
+    counts: AnalysisCounts
+    requirements: List[Requirement] = Field(default_factory=list)
+    missing_decisions: List[MissingDecision] = Field(default_factory=list)
+    vague_terms: List[VagueTerm] = Field(default_factory=list)
+    contradictions: List[Contradiction] = Field(default_factory=list)
+    dependencies: List[DependencyEdge] = Field(default_factory=list)
+    clarification_questions: List[ClarificationQuestion] = Field(default_factory=list)
+    deliverables_checklist: List[DeliverableChecklistItem] = Field(default_factory=list)
+    generated_brief: GeneratedBrief
+    analysis_warnings: List[str] = Field(default_factory=list)
+    disclosure: str = (
+        "Submitted request text is processed via the Google Gemini API solely for "
+        "requirement scoping during this session. No server-side database stores your request."
+    )
+
+
+class BriefRebuildRequest(BaseModel):
+    """Payload to deterministically rebuild a brief after human review or confirmed answers."""
+
+    original_request: str
+    project_type: str
+    project_summary: str
+    requirements: List[Requirement]
+    missing_decisions: List[MissingDecision]
+    clarification_questions: List[ClarificationQuestion]
+    confirmed_client_answers: dict[str, str] = Field(default_factory=dict)
+    optional_ai_suggestions: List[str] = Field(default_factory=list)
+
+
+class BriefRebuildResponse(BaseModel):
+    """Rebuilt brief and checklist reflecting reviewed requirements and confirmed answers."""
+
+    counts: AnalysisCounts
+    generated_brief: GeneratedBrief
+    deliverables_checklist: List[DeliverableChecklistItem]

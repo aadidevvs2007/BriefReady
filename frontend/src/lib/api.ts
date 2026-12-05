@@ -1,0 +1,127 @@
+import type {
+  AnalysisRequestPayload,
+  AnalysisResponse,
+  BackendHealth,
+  BriefRebuildRequestPayload,
+  BriefRebuildResponsePayload,
+  SampleRequestPreset,
+} from "@/types/analysis";
+
+export function getApiBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+  return configured && configured.length > 0
+    ? configured.replace(/\/+$/, "")
+    : "http://127.0.0.1:8000";
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  preserveInput: boolean;
+
+  constructor(
+    message: string,
+    status = 500,
+    code = "API_ERROR",
+    preserveInput = true
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.preserveInput = preserveInput;
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
+  try {
+    const body = await res.json();
+    if (body?.detail && typeof body.detail === "object") {
+      return new ApiError(
+        body.detail.message || "Request failed.",
+        res.status,
+        body.detail.code || "API_ERROR",
+        body.detail.preserve_input ?? true
+      );
+    }
+    if (Array.isArray(body?.detail)) {
+      const firstMsg = body.detail[0]?.msg || "Invalid request input.";
+      return new ApiError(firstMsg, res.status, "VALIDATION_ERROR", true);
+    }
+    if (typeof body?.detail === "string") {
+      return new ApiError(body.detail, res.status, "API_ERROR", true);
+    }
+  } catch {
+    // Non-JSON response fallback
+  }
+  return new ApiError(
+    `Server responded with HTTP ${res.status}. Your input has been preserved.`,
+    res.status,
+    "HTTP_ERROR",
+    true
+  );
+}
+
+export async function checkBackendHealth(): Promise<BackendHealth> {
+  const res = await fetch(`${getApiBaseUrl()}/health`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function fetchSamplePresets(): Promise<SampleRequestPreset[]> {
+  const res = await fetch(`${getApiBaseUrl()}/api/samples`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function analyzeProjectRequest(
+  payload: AnalysisRequestPayload
+): Promise<AnalysisResponse> {
+  const res = await fetch(`${getApiBaseUrl()}/api/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function analyzeSampleDemo(
+  payload: AnalysisRequestPayload
+): Promise<AnalysisResponse> {
+  const res = await fetch(`${getApiBaseUrl()}/api/analyze/demo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function rebuildBrief(
+  payload: BriefRebuildRequestPayload
+): Promise<BriefRebuildResponsePayload> {
+  const res = await fetch(`${getApiBaseUrl()}/api/brief/rebuild`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}

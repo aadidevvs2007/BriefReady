@@ -1,0 +1,196 @@
+export type ClassificationStatus = "CONFIRMED" | "UNCLEAR" | "MISSING";
+
+export type PriorityLevel = "HIGH" | "MEDIUM" | "LOW";
+
+export type RequirementCategory =
+  | "objective"
+  | "deliverable"
+  | "functional"
+  | "design"
+  | "technical"
+  | "scope"
+  | "deadline"
+  | "quantitative"
+  | "responsibility"
+  | "quality"
+  | "dependency"
+  | "other";
+
+export interface EvidenceMatch {
+  start: number;
+  end: number;
+  matched_text: string;
+}
+
+export interface Requirement {
+  id: string;
+  title: string;
+  description: string;
+  category: RequirementCategory;
+  status: ClassificationStatus;
+  proposed_status: ClassificationStatus;
+  evidence_quote: string | null;
+  evidence_matches: EvidenceMatch[];
+  evidence_verified: boolean;
+  verification_note: string | null;
+  explanation: string;
+  priority: PriorityLevel | null;
+  manually_reviewed: boolean;
+}
+
+export interface MissingDecision {
+  id: string;
+  title: string;
+  category: string;
+  reason: string;
+  priority: PriorityLevel;
+  priority_reason: string;
+  suggested_question: string;
+  related_requirement_ids: string[];
+}
+
+export interface VagueTerm {
+  id: string;
+  term: string;
+  evidence_quote: string;
+  evidence_matches: EvidenceMatch[];
+  needs_clarification: boolean;
+  reason: string;
+  suggested_clarification: string;
+  related_requirement_ids: string[];
+}
+
+export interface ContradictionEvidence {
+  requirement_id: string;
+  quote: string;
+  evidence_matches: EvidenceMatch[];
+}
+
+export interface Contradiction {
+  id: string;
+  description: string;
+  requirement_ids: string[];
+  supporting_evidence: ContradictionEvidence[];
+  suggested_resolution_question: string;
+  needs_human_review: boolean;
+  status_label: string;
+}
+
+export interface DependencyEdge {
+  id: string;
+  source_id: string;
+  source_label: string;
+  target_id: string;
+  target_label: string;
+  relationship: string;
+  impact_explanation: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  reason: string;
+  priority: PriorityLevel;
+  related_decision_id: string | null;
+  related_requirement_ids: string[];
+  suggested_options: string[];
+}
+
+export interface DeliverableChecklistItem {
+  id: string;
+  title: string;
+  confirmed: boolean;
+  status_label: string;
+  source_requirement_id: string | null;
+  completed: boolean;
+}
+
+export interface GeneratedBrief {
+  project_overview: string;
+  project_objectives: string[];
+  confirmed_requirements: string[];
+  confirmed_deliverables: string[];
+  functional_features: string[];
+  constraints_and_deadlines: string[];
+  responsibilities: string[];
+  outstanding_decisions: string[];
+  draft_acceptance_criteria_suggestions: string[];
+  optional_ai_suggestions: string[];
+  traceability_notes: string[];
+}
+
+export interface AnalysisCounts {
+  confirmed_requirements: number;
+  unclear_requirements: number;
+  missing_decisions: number;
+  potential_contradictions: number;
+}
+
+export interface AnalysisRequestPayload {
+  original_request: string;
+  optional_project_type?: string | null;
+}
+
+export interface AnalysisResponse {
+  analysis_id: string;
+  mode: "live_gemini" | "sample_demo";
+  model_used: string | null;
+  original_request: string;
+  project_type: string;
+  project_summary: string;
+  counts: AnalysisCounts;
+  requirements: Requirement[];
+  missing_decisions: MissingDecision[];
+  vague_terms: VagueTerm[];
+  contradictions: Contradiction[];
+  dependencies: DependencyEdge[];
+  clarification_questions: ClarificationQuestion[];
+  deliverables_checklist: DeliverableChecklistItem[];
+  generated_brief: GeneratedBrief;
+  analysis_warnings: string[];
+  disclosure: string;
+}
+
+export interface SampleRequestPreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  optional_project_type: string;
+  original_request: string;
+  is_illustrative: boolean;
+}
+
+export interface BackendHealth {
+  status: string;
+  service: string;
+  version: string;
+  gemini_configured: boolean;
+  gemini_model: string | null;
+  config_message: string | null;
+}
+
+export interface ClarificationResponseState {
+  developerNote: string;
+  selectedSuggestion: string;
+  clientResponseDraft: string;
+  confirmedByClient: boolean;
+  confirmedResponse: string;
+  confirmedAt: string | null;
+}
+
+export interface BriefRebuildRequestPayload {
+  original_request: string;
+  project_type: string;
+  project_summary: string;
+  requirements: Requirement[];
+  missing_decisions: MissingDecision[];
+  clarification_questions: ClarificationQuestion[];
+  confirmed_client_answers: Record<string, string>;
+  optional_ai_suggestions: string[];
+}
+
+export interface BriefRebuildResponsePayload {
+  counts: AnalysisCounts;
+  generated_brief: GeneratedBrief;
+  deliverables_checklist: DeliverableChecklistItem[];
+}

@@ -1,0 +1,289 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  FlaskConical,
+  Loader2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useAnalysis } from "@/contexts/AnalysisContext";
+import { MAX_REQUEST_CHARS } from "@/lib/utils";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/textarea";
+
+const PROJECT_TYPE_OPTIONS = [
+  { value: "", label: "Auto-detect from request" },
+  { value: "website", label: "Website / Portfolio" },
+  { value: "ecommerce", label: "E-Commerce Website" },
+  { value: "mobile_app", label: "Mobile Application" },
+  { value: "software_platform", label: "Software Platform / SaaS" },
+  { value: "general", label: "General Software Project" },
+];
+
+export function RequestWorkspace() {
+  const router = useRouter();
+  const {
+    originalRequest,
+    setOriginalRequest,
+    optionalProjectType,
+    setOptionalProjectType,
+    samples,
+    backendHealth,
+    isAnalyzing,
+    errorMessage,
+    errorCode,
+    runLiveAnalysis,
+    runSampleDemoAnalysis,
+    clearWorkspace,
+    loadSamplePreset,
+  } = useAnalysis();
+
+  const charCount = originalRequest.length;
+  const isOverLimit = charCount > MAX_REQUEST_CHARS;
+  const isEmpty = !originalRequest.trim();
+
+  const matchesSample = samples.some(
+    (s) => s.original_request.trim() === originalRequest.trim()
+  );
+
+  const handleAnalyze = async () => {
+    const ok = await runLiveAnalysis();
+    if (ok) {
+      router.push("/dashboard");
+    }
+  };
+
+  const handleSampleDemo = async () => {
+    const ok = await runSampleDemoAnalysis();
+    if (ok) {
+      router.push("/dashboard");
+    }
+  };
+
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          Project Request Workspace
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Paste the client&apos;s raw email, chat message, or brief. Your
+          original wording is preserved verbatim for evidence verification.
+        </p>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Left 2 cols: Request Editor */}
+        <div className="space-y-4 lg:col-span-2">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle>Client Request Input</CardTitle>
+                <span
+                  className={`text-xs font-medium ${
+                    isOverLimit ? "text-red-600" : "text-slate-500"
+                  }`}
+                >
+                  {charCount.toLocaleString()} /{" "}
+                  {MAX_REQUEST_CHARS.toLocaleString()} characters
+                </span>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div>
+                <label
+                  htmlFor="project-type-select"
+                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                >
+                  Project Type (Optional)
+                </label>
+                <select
+                  id="project-type-select"
+                  value={optionalProjectType}
+                  onChange={(e) => setOptionalProjectType(e.target.value)}
+                  disabled={isAnalyzing}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 sm:w-72"
+                >
+                  {PROJECT_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value || "auto"} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="request-textarea"
+                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                >
+                  Original Client Message
+                </label>
+                <Textarea
+                  id="request-textarea"
+                  rows={12}
+                  value={originalRequest}
+                  onChange={(e) => setOriginalRequest(e.target.value)}
+                  disabled={isAnalyzing}
+                  placeholder="Paste the informal client email or chat message here..."
+                  className="min-h-[260px] resize-y font-normal leading-relaxed"
+                />
+              </div>
+
+              {errorMessage && (
+                <Alert variant="error" className="flex items-start gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      {errorCode === "GEMINI_NOT_CONFIGURED"
+                        ? "Gemini API Key Required for Live Analysis"
+                        : "Analysis Could Not Complete"}
+                    </p>
+                    <p>{errorMessage}</p>
+                    {errorCode === "GEMINI_NOT_CONFIGURED" && matchesSample && (
+                      <p className="text-xs text-red-800">
+                        Because a built-in sample preset is loaded, you can
+                        preview the workflow using the clearly labelled{" "}
+                        <strong>Run Illustrative Sample Demo</strong> button
+                        below.
+                      </p>
+                    )}
+                  </div>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    onClick={handleAnalyze}
+                    disabled={isAnalyzing || isEmpty || isOverLimit}
+                  >
+                    {isAnalyzing ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Analysing Request...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-4 w-4" />
+                        <span>Analyse Request</span>
+                      </>
+                    )}
+                  </Button>
+
+                  {matchesSample && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={handleSampleDemo}
+                      disabled={isAnalyzing}
+                      title="Runs deterministic pipeline using illustrative sample fixture data (not a live Gemini call)"
+                    >
+                      <FlaskConical className="h-4 w-4" />
+                      <span>Run Illustrative Sample Demo</span>
+                    </Button>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={clearWorkspace}
+                  disabled={isAnalyzing || !originalRequest}
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>Clear Input</span>
+                </Button>
+              </div>
+
+              <p className="text-xs text-slate-500">
+                Disclosure: Live analysis sends submitted text to the Google
+                Gemini API during this session. Your original text is never
+                rewritten or auto-corrected.
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Right col: Illustrative Sample Presets & Input Guidance */}
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>Illustrative Sample Requests</CardTitle>
+                <Badge variant="neutral">Sample Data</Badge>
+              </div>
+              <p className="text-xs text-slate-500">
+                Synthetic examples labelled for quick testing and demonstration.
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {samples.map((preset) => {
+                const selected =
+                  originalRequest.trim() === preset.original_request.trim();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => loadSamplePreset(preset)}
+                    disabled={isAnalyzing}
+                    className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                      selected
+                        ? "border-indigo-500 bg-indigo-50/70"
+                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900">
+                        {preset.title}
+                      </span>
+                      <Badge variant="neutral">{preset.optional_project_type}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">
+                      {preset.subtitle}
+                    </p>
+                  </button>
+                );
+              })}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Helpful Input Guidance</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs leading-relaxed text-slate-600">
+              <p>
+                • Paste raw client emails, WhatsApp/Slack messages, or RFP notes
+                without tidying them up first.
+              </p>
+              <p>
+                • BriefReady checks every extracted claim against exact phrases
+                in your text and flags anything unverified.
+              </p>
+              <p>
+                • Maximum request size is{" "}
+                {MAX_REQUEST_CHARS.toLocaleString()} characters.
+              </p>
+              {backendHealth && !backendHealth.gemini_configured && (
+                <Alert variant="warning" className="mt-2 text-xs">
+                  <strong>Configuration notice:</strong> Live Gemini credentials
+                  are not currently set on the backend server. Configure{" "}
+                  <code>GEMINI_API_KEY</code> and <code>GEMINI_MODEL</code> in{" "}
+                  <code>backend/.env</code> for live requests, or load a sample
+                  above to preview Sample Demo Mode.
+                </Alert>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </main>
+  );
+}

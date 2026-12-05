@@ -1,0 +1,79 @@
+name: BriefReady CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-tests:
+    name: Backend (Python 3.12 + Pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run backend pytest suite
+        run: pytest -v
+
+  frontend-checks:
+    name: Frontend (Node.js 20 + TypeScript + Vitest + Next.js Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # package-lock.json still needs to be generated locally via `npm install` once Node.js is installed.
+      # Use `npm ci` automatically once package-lock.json is committed, and fall back to `npm install` until then.
+      - name: Install frontend dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run frontend Vitest suite
+        run: npm test
+
+      - name: Run lint if ESLint is installed
+        run: |
+          if node -e "require.resolve('eslint')" 2>/dev/null; then
+            npm run lint
+          else
+            echo "ESLint is not listed in devDependencies; skipping next lint."
+          fi
+
+      - name: Build Next.js production bundle
+        env:
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
+        run: npm run build

@@ -1,0 +1,68 @@
+{
+  "dataset_notice": "Synthetic sample project requests explicitly created and labelled as test data for BriefReady evaluation and demonstration.",
+  "scenarios": [
+    {
+      "id": "scenario-a-vague-ecommerce",
+      "label": "Scenario A — Vague E-Commerce Request (Synthetic Test Data)",
+      "is_synthetic_test_data": true,
+      "optional_project_type": "ecommerce",
+      "original_request": "Build a modern e-commerce website with payment integration. Customers should be able to view products and buy online. Make it fast, user-friendly, and complete it ASAP.",
+      "expected_behaviors": [
+        "Identifies e-commerce website deliverable",
+        "Marks 'modern' design as UNCLEAR",
+        "Marks 'payment integration' as UNCLEAR and identifies missing payment gateway decision",
+        "Marks 'ASAP' as UNCLEAR deadline rather than inventing a calendar date",
+        "Generates prioritised clarification questions"
+      ]
+    },
+    {
+      "id": "scenario-b-detailed-portfolio",
+      "label": "Scenario B — Detailed Portfolio Request (Synthetic Test Data)",
+      "is_synthetic_test_data": true,
+      "optional_project_type": "website",
+      "original_request": "Create a 4-page portfolio website for an independent architectural photographer. Required pages: Home, Selected Works, About, and Contact. The Contact page must include a contact form that sends submissions to studio@example.com. The site must be responsive on mobile and desktop. I will provide all high-resolution photographs and written bio text by June 5. Target launch deadline is June 20, 2026.",
+      "expected_behaviors": [
+        "Extracts all 6 explicit requirements as CONFIRMED",
+        "Verifies exact verbatim quotations and offsets",
+        "Reports 0 contradictions between 4-page count and 4 named pages",
+        "Surfaces remaining unstated items (e.g., hosting, acceptance criteria) separately"
+      ]
+    },
+    {
+      "id": "scenario-c-potential-contradiction",
+      "label": "Scenario C — Potential Contradiction Request (Synthetic Test Data)",
+      "is_synthetic_test_data": true,
+      "optional_project_type": "software_platform",
+      "original_request": "Create a five-page website and companion field tool for our service team. The website must include separate Home, About, Services, Portfolio, Blog, Contact and Pricing pages. The companion app must work entirely offline for field technicians, while also needing to synchronise customer information with the cloud in real time.",
+      "expected_behaviors": [
+        "Extracts five-page count and 7-page list as separate requirements",
+        "Flags potential page-count contradiction with both source quotations",
+        "Flags potential offline vs. real-time cloud sync conflict for human review",
+        "Generates targeted resolution questions"
+      ]
+    },
+    {
+      "id": "scenario-d-implied-feature-restraint",
+      "label": "Scenario D — Implied Feature Restraint (Synthetic Test Data)",
+      "is_synthetic_test_data": true,
+      "optional_project_type": "website",
+      "original_request": "Build a simple catalog site where a user should be able to view products.",
+      "expected_behaviors": [
+        "Confirms product viewing capability",
+        "Does NOT invent shopping carts, user registration, wish lists, or payment processing as confirmed requirements"
+      ]
+    },
+    {
+      "id": "scenario-mobile-app",
+      "label": "Mobile App Scoping Request (Synthetic Test Data)",
+      "is_synthetic_test_data": true,
+      "optional_project_type": "mobile_app",
+      "original_request": "We need a secure mobile app for delivery drivers to scan barcodes and confirm drop-offs. Needs to work well on drivers' phones.",
+      "expected_behaviors": [
+        "Identifies missing iOS/Android platform target",
+        "Identifies missing authentication, storage, camera permission, and distribution decisions",
+        "Flags 'secure' as vague until compliance/auth expectations are specified"
+      ]
+    }
+  ]
+}
