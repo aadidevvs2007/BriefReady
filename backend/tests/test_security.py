@@ -83,7 +83,7 @@ def _base_dev_settings(**overrides) -> Settings:
     defaults = dict(
         app_env="development",
         gemini_api_key="test-key-not-real",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.8-flash",
         gemini_daily_call_limit=10,
         gemini_calls_per_minute=2,
         gemini_max_concurrent_calls=1,
@@ -123,7 +123,7 @@ def test_per_ip_minute_and_daily_rate_limits_return_429_with_retry_after(monkeyp
     client = _make_app_client(settings)
 
     def ok_extract(self, original_request, optional_project_type=None):
-        return LLMExtractionOutput.model_validate_json(_sample_extraction_json()), "gemini-2.5-flash", None
+        return LLMExtractionOutput.model_validate_json(_sample_extraction_json()), "gemini-3.8-flash", None
 
     monkeypatch.setattr(GeminiRequirementExtractor, "extract", ok_extract)
 
@@ -242,7 +242,7 @@ def test_gemini_wrapper_counts_retries_blocks_429_retry_and_enforces_token_confi
         settings, quota_coordinator=coord, client_factory=factory_retry
     )
     parsed, model_used, usage = extractor.extract("Build a 2-page website.")
-    assert model_used == "gemini-2.5-flash"
+    assert model_used == "gemini-3.8-flash"
     assert len(parsed.requirements) == 1
     assert usage is not None
     assert usage.prompt_tokens == 120
@@ -319,7 +319,7 @@ def test_production_fails_closed_without_redis_and_turnstile():
     prod_no_redis = Settings(
         app_env="production",
         gemini_api_key="key",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.8-flash",
         rate_limit_hmac_secret="prod-hmac-secret-0123456789abcdef012345",
         admin_usage_token="prod-admin-token-0123456789abcdef01234",
         turnstile_enabled=True,
@@ -350,7 +350,7 @@ def test_production_fails_closed_without_redis_and_turnstile():
     prod_no_turnstile = Settings(
         app_env="production",
         gemini_api_key="key",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.8-flash",
         upstash_redis_rest_url="https://example.upstash.io",
         upstash_redis_rest_token="token",
         rate_limit_hmac_secret="prod-hmac-secret-0123456789abcdef012345",
@@ -1054,7 +1054,7 @@ def test_prompt_injection_resistance_and_evidence_grounding(monkeypatch):
         def manipulated_extract(
             self, original_request, optional_project_type=None, out=parsed
         ):
-            return out, "gemini-2.5-flash", None
+            return out, "gemini-3.8-flash", None
 
         with monkeypatch.context() as mp:
             mp.setattr(GeminiRequirementExtractor, "extract", manipulated_extract)
@@ -1071,3 +1071,82 @@ def test_prompt_injection_resistance_and_evidence_grounding(monkeypatch):
         assert data["counts"]["confirmed_requirements"] == 0
         assert settings.gemini_api_key not in json.dumps(data)
         assert "UNTRUSTED DATA" not in json.dumps(data)
+
+
+def test_gemini_38_flash_configuration_and_sdk_structured_call():
+    from google import genai
+    from google.genai import types
+    from app.core.config import SUPPORTED_GEMINI_MODELS, validate_gemini_configuration
+
+    assert "gemini-3.8-flash" in SUPPORTED_GEMINI_MODELS
+
+    for candidate in ("gemini-3.8-flash", "models/gemini-3.8-flash", "gemini-2.5-flash"):
+        ok, normalized = validate_gemini_configuration(
+            _base_dev_settings(gemini_model=candidate)
+        )
+        assert ok is True
+        assert normalized == candidate.removeprefix("models/")
+
+    bad_ok, _ = validate_gemini_configuration(
+        _base_dev_settings(gemini_model="unknown-model-xyz")
+    )
+    assert bad_ok is False
+
+    # Exercise real google-genai Client serialization with mocked HTTP transport
+    captured = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["url"] = str(req.url)
+        captured["body"] = json.loads(req.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": _sample_extraction_json()}],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 90,
+                    "candidatesTokenCount": 40,
+                    "totalTokenCount": 130,
+                },
+            },
+        )
+
+    store = InMemoryQuotaStore()
+    settings = _base_dev_settings(
+        gemini_model="gemini-3.8-flash",
+        gemini_max_output_tokens=4096,
+        gemini_max_retries=0,
+    )
+    coord = GeminiQuotaCoordinator(settings, store)
+
+    def sdk_mock_factory(api_key: str, timeout_ms: int):
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+                httpx_client=httpx.Client(transport=httpx.MockTransport(handler)),
+            ),
+        )
+
+    extractor = GeminiRequirementExtractor(
+        settings, quota_coordinator=coord, client_factory=sdk_mock_factory
+    )
+    parsed, model_used, usage = extractor.extract("Build a 2-page website.")
+    assert model_used == "gemini-3.8-flash"
+    assert len(parsed.requirements) == 1
+    assert usage is not None
+    assert usage.total_tokens == 130
+    assert captured["url"].endswith("/models/gemini-3.8-flash:generateContent")
+    body = captured["body"]
+    assert "systemInstruction" in body
+    assert body["generationConfig"]["maxOutputTokens"] == 4096
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    assert "responseSchema" in body["generationConfig"]
+    assert "tools" not in body

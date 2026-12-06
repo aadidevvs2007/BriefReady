@@ -199,7 +199,7 @@ Edit `D:\Project\BriefReady\backend\.env` and supply your Gemini API key and mod
 ```env
 APP_ENV=development
 GEMINI_API_KEY=<your_google_gemini_api_key>
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 GEMINI_DAILY_CALL_LIMIT=10
 GEMINI_CALLS_PER_MINUTE=2
 GEMINI_MAX_CONCURRENT_CALLS=1
@@ -280,7 +280,7 @@ npm run test:e2e
 
 | Check | Status | Notes |
 | :--- | :--- | :--- |
-| Backend unit, API, security & 32-scenario evaluation suite (`pytest -v`) | **Passed (45/45)** | Executed in `D:\project_env` (`Python 3.12.15`); uses mocked Gemini/Upstash/Siteverify without requiring live credentials |
+| Backend unit, API, security & 32-scenario evaluation suite (`pytest -v`) | **Passed (46/46)** | Executed in `D:\project_env` (`Python 3.12.15`); uses mocked Gemini/Upstash/Siteverify without requiring live credentials |
 | Python dependency & security checks (`pip check`, `pip-audit`) | **Passed** | Zero broken requirements and zero known vulnerabilities across BriefReady's dependency closure |
 | FastAPI server smoke test (`uvicorn`) | **Passed** | Verified `GET /health` (200), `GET /api/samples` (200), `POST /api/analyze/demo` (200), and `POST /api/brief/rebuild` (200) |
 | Frontend install & security audit (`npm ci`, `npm audit`, `npm audit --omit=dev`) | **Passed (0 vulns)** | Verified with Node.js `v24.10.0` / `npm 11.6.1`; includes `postcss@^8.5.34` override & `vitest@4.1.12` |

@@ -15,6 +15,7 @@ SUPPORTED_GEMINI_MODEL_PREFIXES = (
 )
 
 SUPPORTED_GEMINI_MODELS = {
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
     "gemini-2.5-pro",
     "gemini-2.5-flash-lite",
@@ -182,7 +183,7 @@ def validate_gemini_configuration(settings: Settings) -> tuple[bool, str]:
     if not model_name:
         return (
             False,
-            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-2.5-flash).",
+            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-3.8-flash).",
         )
 
     normalized = model_name.removeprefix("models/")

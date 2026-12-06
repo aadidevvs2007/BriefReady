@@ -13,7 +13,7 @@ import type { AnalysisResponse } from "@/types/analysis";
 const MOCK_ANALYSIS: AnalysisResponse = {
   analysis_id: "anl_test_001",
   mode: "live_gemini",
-  model_used: "gemini-2.5-flash",
+  model_used: "gemini-3.8-flash",
   original_request:
     "Build a modern e-commerce website with fast search and fast checkout. Complete it ASAP.",
   project_type: "E-Commerce Website",
@@ -201,7 +201,7 @@ describe("BriefReady Frontend Workflows", () => {
               service: "BriefReady API",
               version: "0.1.0",
               gemini_configured: true,
-              gemini_model: "gemini-2.5-flash",
+              gemini_model: "gemini-3.8-flash",
               config_message: null,
             }),
             { status: 200 }
@@ -282,7 +282,7 @@ describe("BriefReady Frontend Workflows", () => {
               service: "BriefReady API",
               version: "0.1.0",
               gemini_configured: true,
-              gemini_model: "gemini-2.5-flash",
+              gemini_model: "gemini-3.8-flash",
               config_message: null,
             }),
             { status: 200 }
@@ -471,7 +471,7 @@ describe("BriefReady Frontend Workflows", () => {
               service: "BriefReady API",
               version: "0.2.0",
               gemini_configured: true,
-              gemini_model: "gemini-2.5-flash",
+              gemini_model: "gemini-3.8-flash",
               turnstile_enabled: false,
               config_message: null,
             }),

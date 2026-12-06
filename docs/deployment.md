@@ -30,7 +30,7 @@ Target architecture:
 
 ## Step 3 — Generate Secrets & Gemini Key
 
-1. Obtain a `GEMINI_API_KEY` from https://aistudio.google.com/ and confirm your supported `GEMINI_MODEL` (for example, `gemini-2.5-flash`). Do not enable paid billing unless intentionally upgrading.
+1. Obtain a `GEMINI_API_KEY` from https://aistudio.google.com/ and confirm your supported `GEMINI_MODEL` (for example, `gemini-3.8-flash`). Do not enable paid billing unless intentionally upgrading.
 2. Generate strong random secrets locally (for `RATE_LIMIT_HMAC_SECRET` and `ADMIN_USAGE_TOKEN`), e.g.:
    ```powershell
    conda run -p D:\project_env python -c "import secrets; print('HMAC=', secrets.token_hex(32)); print('ADMIN=', secrets.token_urlsafe(32))"
@@ -48,7 +48,7 @@ Target architecture:
 3. Configure all Render environment variables:
    - `APP_ENV=production`
    - `GEMINI_API_KEY=<your-key>`
-   - `GEMINI_MODEL=gemini-2.5-flash`
+   - `GEMINI_MODEL=gemini-3.8-flash`
    - `GEMINI_DAILY_CALL_LIMIT=10`
    - `GEMINI_CALLS_PER_MINUTE=2`
    - `GEMINI_MAX_CONCURRENT_CALLS=1`

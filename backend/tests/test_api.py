@@ -36,7 +36,7 @@ def reset_dev_quota_store():
 class StubExtractor:
     """Deterministic stub extractor returning a fixed extraction output."""
 
-    def __init__(self, output: LLMExtractionOutput, model_name: str = "gemini-2.5-flash"):
+    def __init__(self, output: LLMExtractionOutput, model_name: str = "gemini-3.8-flash"):
         self.output = output
         self.model_name = model_name
 
@@ -74,7 +74,7 @@ def test_scenario_a_vague_ecommerce_request():
     fixture = SAMPLE_EXTRACTION_FIXTURES[preset.id]
     result = run_analysis_pipeline(
         AnalysisRequest(original_request=preset.original_request),
-        Settings(gemini_api_key="test", gemini_model="gemini-2.5-flash"),
+        Settings(gemini_api_key="test", gemini_model="gemini-3.8-flash"),
         extractor=StubExtractor(fixture),
     )
     assert result.mode == "live_gemini"
@@ -91,7 +91,7 @@ def test_scenario_b_detailed_portfolio_request():
     fixture = SAMPLE_EXTRACTION_FIXTURES[preset.id]
     result = run_analysis_pipeline(
         AnalysisRequest(original_request=preset.original_request),
-        Settings(gemini_api_key="test", gemini_model="gemini-2.5-flash"),
+        Settings(gemini_api_key="test", gemini_model="gemini-3.8-flash"),
         extractor=StubExtractor(fixture),
     )
     assert result.counts.confirmed_requirements == 6
@@ -105,7 +105,7 @@ def test_scenario_c_potential_contradiction_request():
     fixture = SAMPLE_EXTRACTION_FIXTURES[preset.id]
     result = run_analysis_pipeline(
         AnalysisRequest(original_request=preset.original_request),
-        Settings(gemini_api_key="test", gemini_model="gemini-2.5-flash"),
+        Settings(gemini_api_key="test", gemini_model="gemini-3.8-flash"),
         extractor=StubExtractor(fixture),
     )
     assert result.counts.potential_contradictions == 2
@@ -136,7 +136,7 @@ def test_scenario_d_implied_feature_not_invented():
     )
     result = run_analysis_pipeline(
         AnalysisRequest(original_request=req_text),
-        Settings(gemini_api_key="test", gemini_model="gemini-2.5-flash"),
+        Settings(gemini_api_key="test", gemini_model="gemini-3.8-flash"),
         extractor=StubExtractor(output),
     )
     titles = " ".join(r.title.lower() for r in result.requirements)
@@ -277,7 +277,7 @@ def test_sensitive_request_text_is_not_logged(caplog):
     caplog.set_level(logging.INFO)
     run_analysis_pipeline(
         AnalysisRequest(original_request=f"Build {secret_phrase} cleanly."),
-        Settings(gemini_api_key="test", gemini_model="gemini-2.5-flash"),
+        Settings(gemini_api_key="test", gemini_model="gemini-3.8-flash"),
         extractor=StubExtractor(output),
     )
     assert secret_phrase not in caplog.text

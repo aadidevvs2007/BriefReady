@@ -27,7 +27,7 @@ All limits are configurable via environment variables in `backend/.env` (or Rend
 ## 2. Inspecting Your Actual Gemini Model Quotas
 
 1. Sign in to Google AI Studio: https://aistudio.google.com/
-2. Select your API project and open the rate limits / quota view for your configured `GEMINI_MODEL` (for example, `gemini-2.5-flash`).
+2. Select your API project and open the rate limits / quota view for your configured `GEMINI_MODEL` (for example, `gemini-3.8-flash`).
 3. Note the model-specific limits:
    - **Requests per minute (RPM)**
    - **Tokens per minute (TPM)**
