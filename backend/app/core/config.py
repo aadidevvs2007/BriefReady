@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     gemini_max_concurrent_calls: int = 1
     gemini_max_output_tokens: int = 4096
     gemini_max_retries: int = 0
-    gemini_timeout_seconds: float = 45.0
+    gemini_timeout_seconds: float = 90.0
 
     # Client/IP rate limiting
     client_analyses_per_minute: int = 3

@@ -26,7 +26,15 @@ jobs:
           import pathlib, re, subprocess, sys
 
           root = pathlib.Path(".")
-          skip = {".git", "node_modules", ".next", "playwright-report", "test-results"}
+          skip = {
+              ".git",
+              "__pycache__",
+              ".pytest_cache",
+              "node_modules",
+              ".next",
+              "playwright-report",
+              "test-results",
+          }
           patterns = {
               "google_api_key": re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
               "private_key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -35,7 +43,12 @@ jobs:
               "aws_access_key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
           }
           exact_test_allowlist = {
-              "backend/tests/test_security.py": {"AIza_" + "FAKE_SECRET_FOR_LOG_TEST"},
+              "backend/tests/test_security.py": {
+                  "AIza_" + "FAKE_SECRET_FOR_LOG_TEST",
+                  "AIza_" + "TEST_CFG_SECRET_9999999999",
+                  "AIza_" + "UPSTREAM_LEAK_1234567890",
+                  "AIza_" + "URL_LEAK_5555555555",
+              },
           }
           errors = []
 

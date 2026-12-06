@@ -352,6 +352,9 @@ class GeminiRequirementExtractor:
             max_output_tokens=self.settings.gemini_max_output_tokens,
             tools=None,
             temperature=0.1,
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel.LOW
+            ),
         )
 
         # At most 1 controlled retry (max 2 total attempts) ONLY on transient 5xx/network errors.

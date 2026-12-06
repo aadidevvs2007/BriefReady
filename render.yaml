@@ -28,7 +28,7 @@ services:
       - key: GEMINI_MAX_RETRIES
         value: "0"
       - key: GEMINI_TIMEOUT_SECONDS
-        value: "45.0"
+        value: "90.0"
       - key: CLIENT_ANALYSES_PER_MINUTE
         value: "3"
       - key: CLIENT_ANALYSES_PER_DAY

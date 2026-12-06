@@ -1092,11 +1092,17 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
     )
     assert bad_ok is False
 
+    # Default application settings use 90s Gemini timeout (120s concurrency lease TTL)
+    default_settings = Settings()
+    assert default_settings.gemini_timeout_seconds == 90.0
+
     # Exercise real google-genai Client serialization with mocked HTTP transport
     captured = {}
 
     def handler(req: httpx.Request) -> httpx.Response:
         captured["url"] = str(req.url)
+        captured["headers"] = dict(req.headers)
+        captured["timeout"] = req.extensions.get("timeout")
         captured["body"] = json.loads(req.content.decode("utf-8"))
         return httpx.Response(
             200,
@@ -1123,9 +1129,19 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
         gemini_max_output_tokens=4096,
         gemini_max_retries=0,
     )
+    assert settings.gemini_timeout_seconds == 90.0
     coord = GeminiQuotaCoordinator(settings, store)
+    assert coord.lease_ttl_seconds() == 120
+
+    # Verify default _build_client wires 90,000 ms timeout and attempts=1 without custom factory
+    real_client = GeminiRequirementExtractor(settings, quota_coordinator=coord)._build_client()
+    assert real_client._api_client._http_options.timeout == 90000
+    assert real_client._api_client._http_options.retry_options.attempts == 1
+
+    observed_timeout_ms = {}
 
     def sdk_mock_factory(api_key: str, timeout_ms: int):
+        observed_timeout_ms["value"] = timeout_ms
         return genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -1142,13 +1158,26 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
     assert model_used == "gemini-3.8-flash"
     assert len(parsed.requirements) == 1
     assert usage is not None
+    assert usage.provider_calls_attempted == 1
     assert usage.total_tokens == 130
+    assert observed_timeout_ms["value"] == 90000
     assert captured["url"].endswith("/models/gemini-3.8-flash:generateContent")
+    assert captured["headers"].get("x-server-timeout") == "90"
+    assert captured["timeout"] == {
+        "connect": 90.0,
+        "read": 90.0,
+        "write": 90.0,
+        "pool": 90.0,
+    }
     body = captured["body"]
     assert "systemInstruction" in body
-    assert body["generationConfig"]["maxOutputTokens"] == 4096
-    assert body["generationConfig"]["responseMimeType"] == "application/json"
-    assert "responseSchema" in body["generationConfig"]
+    gen_cfg = body["generationConfig"]
+    assert gen_cfg["temperature"] == 0.1
+    assert gen_cfg["maxOutputTokens"] == 4096
+    assert gen_cfg["responseMimeType"] == "application/json"
+    assert "responseSchema" in gen_cfg
+    thinking_cfg = gen_cfg["thinkingConfig"]
+    assert (thinking_cfg.get("thinkingLevel") or thinking_cfg.get("thinking_level")) == "LOW"
     assert "tools" not in body
 
 
