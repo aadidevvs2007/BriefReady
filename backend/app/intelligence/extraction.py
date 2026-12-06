@@ -5,9 +5,11 @@ import time
 from typing import Callable, List, Literal, Optional, Protocol
 from google import genai
 from google.genai import types
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import Settings, validate_gemini_configuration
+from app.core.logging import get_logger, sanitize_log_text
 from app.schemas.analysis import (
     PriorityLevel,
     ProjectDomain,
@@ -134,20 +136,56 @@ class RequirementExtractor(Protocol):
         ...
 
 
+logger = get_logger("briefready.extraction")
+
+
+def _extract_http_status(exc: Exception) -> Optional[int]:
+    """Extract numeric upstream HTTP status from google-genai APIError or httpx errors."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code > 0:
+        return code
+    response = getattr(exc, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int) and status_code > 0:
+        return status_code
+    return None
+
+
+def _extract_provider_error_details(
+    exc: Exception,
+) -> tuple[str, Optional[int], Optional[str], str]:
+    """Extract exception class, upstream HTTP status, provider status, and raw message."""
+    exc_class = exc.__class__.__name__
+    http_status = _extract_http_status(exc)
+    provider_status_raw = getattr(exc, "status", None)
+    provider_status = (
+        str(provider_status_raw).strip() if provider_status_raw else None
+    )
+    msg_attr = getattr(exc, "message", None)
+    raw_msg = str(msg_attr) if msg_attr else str(exc)
+    return exc_class, http_status, provider_status, raw_msg
+
+
 def _is_provider_quota_error(exc: Exception) -> bool:
     """Detect Gemini 429 / RESOURCE_EXHAUSTED quota exhaustion (never auto-retry)."""
-    text = str(exc).lower()
+    if _extract_http_status(exc) == 429:
+        return True
+    _, _, provider_status, raw_msg = _extract_provider_error_details(exc)
+    combined = f"{provider_status or ''} {raw_msg} {exc}".lower()
     return any(
-        marker in text
+        marker in combined
         for marker in ("429", "resource_exhausted", "resource exhausted", "quota")
     )
 
 
 def _is_non_retryable_client_error(exc: Exception) -> bool:
     """Detect auth/key/bad-request errors that must never be retried."""
-    text = str(exc).lower()
+    if _extract_http_status(exc) in {400, 401, 403, 404}:
+        return True
+    _, _, provider_status, raw_msg = _extract_provider_error_details(exc)
+    combined = f"{provider_status or ''} {raw_msg} {exc}".lower()
     return any(
-        marker in text
+        marker in combined
         for marker in (
             "400",
             "401",
@@ -156,7 +194,9 @@ def _is_non_retryable_client_error(exc: Exception) -> bool:
             "api key",
             "permission",
             "invalid argument",
+            "invalid_argument",
             "not found",
+            "not_found",
             "unauthenticated",
         )
     )
@@ -166,9 +206,16 @@ def _is_transient_server_error(exc: Exception) -> bool:
     """Detect transient 5xx or network timeout failures eligible for at most one retry."""
     if _is_provider_quota_error(exc) or _is_non_retryable_client_error(exc):
         return False
-    text = str(exc).lower()
+    if _extract_http_status(exc) in {500, 502, 503, 504}:
+        return True
+    if isinstance(
+        exc, (httpx.TimeoutException, httpx.RequestError, TimeoutError, ConnectionError)
+    ):
+        return True
+    _, _, provider_status, raw_msg = _extract_provider_error_details(exc)
+    combined = f"{provider_status or ''} {raw_msg} {exc}".lower()
     return any(
-        marker in text
+        marker in combined
         for marker in (
             "500",
             "502",
@@ -324,6 +371,7 @@ class GeminiRequirementExtractor:
                 self.quota_coordinator.record_attempt_started()
 
             attempts_made += 1
+            attempt_started = time.monotonic()
             try:
                 response = client.models.generate_content(
                     model=model_name,
@@ -352,11 +400,54 @@ class GeminiRequirementExtractor:
 
             except Exception as exc:
                 last_error = exc
+                elapsed_ms = max(0, int((time.monotonic() - attempt_started) * 1000))
+                exc_class, http_status, provider_status, raw_msg = (
+                    _extract_provider_error_details(exc)
+                )
+                secret_bag = (
+                    self.settings.gemini_api_key,
+                    self.settings.upstash_redis_rest_token,
+                    self.settings.turnstile_secret_key,
+                    self.settings.rate_limit_hmac_secret,
+                    self.settings.admin_usage_token,
+                )
+                safe_status = (
+                    sanitize_log_text(
+                        provider_status,
+                        secret_values=secret_bag,
+                        user_text=original_request,
+                        max_length=64,
+                    )
+                    or "none"
+                )
+                safe_message = (
+                    sanitize_log_text(
+                        raw_msg,
+                        secret_values=secret_bag,
+                        user_text=original_request,
+                        max_length=240,
+                    )
+                    or "none"
+                )
                 is_quota = _is_provider_quota_error(exc)
                 if self.quota_coordinator is not None:
                     self.quota_coordinator.record_attempt_failed(
                         is_provider_quota_error=is_quota
                     )
+
+                log_fn = logger.warning if is_quota else logger.error
+                log_fn(
+                    "event=gemini_provider_error model=%s attempt=%d/%d elapsed_ms=%d "
+                    "exception_class=%s http_status=%s provider_status=%s provider_message=%r",
+                    model_name,
+                    attempt,
+                    max_attempts,
+                    elapsed_ms,
+                    exc_class,
+                    http_status if http_status is not None else "none",
+                    safe_status,
+                    safe_message,
+                )
 
                 if is_quota:
                     raise AIProviderQuotaError(
@@ -369,9 +460,11 @@ class GeminiRequirementExtractor:
                     continue
                 break
 
+        last_http_status = _extract_http_status(last_error) if last_error else None
         detail = str(last_error) if last_error else "Unknown provider error"
         if (
-            "api key" in detail.lower()
+            last_http_status in {401, 403}
+            or "api key" in detail.lower()
             or "permission" in detail.lower()
             or "401" in detail
             or "403" in detail
@@ -379,7 +472,11 @@ class GeminiRequirementExtractor:
             raise AIProviderError(
                 "AI provider authentication failed. Server configuration needs administrator review."
             )
-        if "not found" in detail.lower() or "404" in detail:
+        if (
+            last_http_status == 404
+            or "not found" in detail.lower()
+            or "404" in detail
+        ):
             raise AIProviderError(
                 "Configured AI model was not accepted by the provider. Server configuration needs administrator review."
             )

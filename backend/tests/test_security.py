@@ -1150,3 +1150,185 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
     assert body["generationConfig"]["responseMimeType"] == "application/json"
     assert "responseSchema" in body["generationConfig"]
     assert "tools" not in body
+
+
+def test_provider_error_diagnostic_logging_and_redaction():
+    import io
+    from google.genai import errors as genai_errors
+
+    extraction_logger = logging.getLogger("briefready.extraction")
+    log_stream = io.StringIO()
+    capture_handler = logging.StreamHandler(log_stream)
+    capture_handler.setLevel(logging.INFO)
+    extraction_logger.addHandler(capture_handler)
+
+    secret_user_text = "CONFIDENTIAL_MERGER_PROJECT_XYZ987 Build internal portal"
+    settings = _base_dev_settings(
+        gemini_model="gemini-3.8-flash",
+        gemini_api_key="AIza_TEST_CFG_SECRET_9999999999",
+        upstash_redis_rest_token="upstash-secret-token-999999",
+        turnstile_secret_key="cf-secret-key-999999",
+        gemini_max_retries=0,
+        gemini_calls_per_minute=20,
+        gemini_daily_call_limit=20,
+    )
+
+    try:
+        api_cases = [
+            (
+                genai_errors.ClientError(
+                    400,
+                    {
+                        "error": {
+                            "code": 400,
+                            "status": "INVALID_ARGUMENT",
+                            "message": (
+                                f"Invalid request schema near {secret_user_text} "
+                                f"with key={settings.gemini_api_key} Bearer topsecret123 "
+                                f"and token={settings.upstash_redis_rest_token} "
+                                + ("Z" * 300)
+                            ),
+                        }
+                    },
+                ),
+                AIProviderError,
+                "temporary AI provider error",
+                "ClientError",
+                "400",
+                "INVALID_ARGUMENT",
+            ),
+            (
+                genai_errors.ClientError(
+                    403,
+                    {
+                        "error": {
+                            "code": 403,
+                            "status": "PERMISSION_DENIED",
+                            "message": f"Caller API key AIza_UPSTREAM_LEAK_1234567890 rejected for ?key={settings.turnstile_secret_key}",
+                        }
+                    },
+                ),
+                AIProviderError,
+                "authentication failed",
+                "ClientError",
+                "403",
+                "PERMISSION_DENIED",
+            ),
+            (
+                genai_errors.ClientError(
+                    404,
+                    {
+                        "error": {
+                            "code": 404,
+                            "status": "NOT_FOUND",
+                            "message": "models/gemini-3.8-flash is not found for API version v1beta",
+                        }
+                    },
+                ),
+                AIProviderError,
+                "Configured AI model was not accepted",
+                "ClientError",
+                "404",
+                "NOT_FOUND",
+            ),
+            (
+                genai_errors.ClientError(
+                    429,
+                    {
+                        "error": {
+                            "code": 429,
+                            "status": "RESOURCE_EXHAUSTED",
+                            "message": "Quota exceeded for quota metric generate_content_free_tier_requests",
+                        }
+                    },
+                ),
+                AIProviderQuotaError,
+                "rate limit was temporarily reached",
+                "ClientError",
+                "429",
+                "RESOURCE_EXHAUSTED",
+            ),
+            (
+                genai_errors.ServerError(
+                    503,
+                    {
+                        "error": {
+                            "code": 503,
+                            "status": "UNAVAILABLE",
+                            "message": "The model is overloaded. Please try again later.",
+                        }
+                    },
+                ),
+                AIProviderError,
+                "temporary AI provider error",
+                "ServerError",
+                "503",
+                "UNAVAILABLE",
+            ),
+            (
+                httpx.ReadTimeout("timed out reading https://generativelanguage.googleapis.com?key=AIza_URL_LEAK_5555555555"),
+                AIProviderError,
+                "temporary AI provider error",
+                "ReadTimeout",
+                "none",
+                "none",
+            ),
+            (
+                httpx.ConnectError("TLS connection reset while sending request"),
+                AIProviderError,
+                "temporary AI provider error",
+                "ConnectError",
+                "none",
+                "none",
+            ),
+        ]
+
+        for exc_obj, expected_exc_type, expected_public_substr, expected_cls, expected_status, expected_provider_status in api_cases:
+            log_stream.truncate(0)
+            log_stream.seek(0)
+            store = InMemoryQuotaStore()
+            coord = GeminiQuotaCoordinator(settings, store)
+
+            def failing_factory(api_key, timeout_ms, err=exc_obj):
+                class FailingModels:
+                    def generate_content(self, *, model, contents, config):
+                        raise err
+
+                return SimpleNamespace(models=FailingModels())
+
+            extractor = GeminiRequirementExtractor(
+                settings, quota_coordinator=coord, client_factory=failing_factory
+            )
+            with pytest.raises(expected_exc_type) as raised:
+                extractor.extract(secret_user_text)
+
+            public_msg = str(raised.value)
+            assert expected_public_substr in public_msg
+            # Public message must never expose upstream details, secrets, or user text
+            assert "INVALID_ARGUMENT" not in public_msg
+            assert "overloaded" not in public_msg
+            assert secret_user_text not in public_msg
+            assert settings.gemini_api_key not in public_msg
+
+            logged = log_stream.getvalue()
+            assert "event=gemini_provider_error" in logged
+            assert "model=gemini-3.8-flash" in logged
+            assert "attempt=1/1" in logged
+            assert "elapsed_ms=" in logged
+            assert f"exception_class={expected_cls}" in logged
+            assert f"http_status={expected_status}" in logged
+            assert f"provider_status={expected_provider_status}" in logged
+
+            # Strict secret and user-content exclusion from logs
+            assert secret_user_text not in logged
+            assert settings.gemini_api_key not in logged
+            assert settings.upstash_redis_rest_token not in logged
+            assert settings.turnstile_secret_key not in logged
+            assert "AIza_UPSTREAM_LEAK" not in logged
+            assert "AIza_URL_LEAK" not in logged
+            assert "topsecret123" not in logged
+            if expected_status == "400":
+                assert "..." in logged
+                assert ("Z" * 250) not in logged
+    finally:
+        extraction_logger.removeHandler(capture_handler)
