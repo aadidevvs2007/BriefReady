@@ -25,7 +25,13 @@ from app.intelligence.prioritisation import (
     prioritise_requirements,
 )
 from app.intelligence.questions import generate_clarification_questions
-from app.schemas.analysis import AnalysisRequest, AnalysisResponse, ProjectDomain
+from app.schemas.analysis import (
+    AnalysisRequest,
+    AnalysisResponse,
+    ProjectDomain,
+    TokenUsageMetadata,
+)
+from app.services.gemini_quota import GeminiQuotaCoordinator
 
 
 logger = get_logger("briefready.analyzer")
@@ -57,6 +63,7 @@ def assemble_analysis_response(
     extraction: LLMExtractionOutput,
     mode: Literal["live_gemini", "sample_demo"],
     model_used: Optional[str],
+    usage_metadata: Optional[TokenUsageMetadata] = None,
     extra_warnings: Optional[List[str]] = None,
 ) -> AnalysisResponse:
     """Execute deterministic verification, intelligence analysis, and brief building."""
@@ -144,6 +151,7 @@ def assemble_analysis_response(
         deliverables_checklist=checklist,
         generated_brief=generated_brief,
         analysis_warnings=warnings,
+        usage_metadata=usage_metadata,
     )
 
 
@@ -151,6 +159,7 @@ def run_analysis_pipeline(
     request: AnalysisRequest,
     settings: Settings,
     extractor: Optional[RequirementExtractor] = None,
+    quota_coordinator: Optional[GeminiQuotaCoordinator] = None,
 ) -> AnalysisResponse:
     """Run live AI extraction + deterministic intelligence pipeline for a submitted request."""
     analysis_id = f"anl_{uuid.uuid4().hex[:12]}"
@@ -162,10 +171,17 @@ def run_analysis_pipeline(
         project_type=request.optional_project_type,
     )
 
-    active_extractor = extractor or GeminiRequirementExtractor(settings)
-    extraction, model_used = active_extractor.extract(
+    active_extractor = extractor or GeminiRequirementExtractor(
+        settings, quota_coordinator=quota_coordinator
+    )
+    extracted_tuple = active_extractor.extract(
         request.original_request, request.optional_project_type
     )
+    if len(extracted_tuple) == 2:
+        extraction, model_used = extracted_tuple  # type: ignore[misc]
+        usage_meta = None
+    else:
+        extraction, model_used, usage_meta = extracted_tuple
 
     response = assemble_analysis_response(
         analysis_id=analysis_id,
@@ -174,6 +190,7 @@ def run_analysis_pipeline(
         extraction=extraction,
         mode="live_gemini",
         model_used=model_used,
+        usage_metadata=usage_meta,
     )
 
     log_analysis_event(

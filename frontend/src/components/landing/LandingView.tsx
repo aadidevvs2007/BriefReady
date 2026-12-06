@@ -185,12 +185,14 @@ export function LandingView() {
                 Privacy &amp; AI Processing Disclosure
               </p>
               <p className="mt-1">
-                Live project analysis sends your submitted request text to the{" "}
-                <strong>Google Gemini API</strong> via the BriefReady backend
-                exclusively for structured requirement extraction during your
-                active session. BriefReady does not store submitted requests in
-                a persistent database, does not log confidential request text,
-                and never exposes Gemini API credentials to the browser.
+                Your project request will be processed using the{" "}
+                <strong>Google Gemini API</strong>. When using the Gemini Free
+                Tier, submitted content may be used by Google to improve its
+                products. Do not submit confidential client information unless
+                you have permission to share it. BriefReady does not store
+                submitted requests in a persistent database, avoids logging
+                raw request text, and never exposes Gemini API credentials to
+                the browser.
               </p>
             </div>
           </CardContent>

@@ -146,6 +146,10 @@ D:\Project\BriefReady\
 │   ├── api-contract.md
 │   ├── architecture.md
 │   ├── contributions.md
+│   ├── deployment.md
+│   ├── operations.md
+│   ├── quota-management.md
+│   ├── security.md
 │   └── testing.md
 ├── frontend\
 │   ├── public\briefready-mark.svg
@@ -173,7 +177,7 @@ D:\Project\BriefReady\
 ### Prerequisites
 
 - **Python 3.12 Conda Environment:** Existing environment at `D:\project_env` (Python `3.12.15`). Do not create a duplicate Conda environment or `.venv` folder inside the repository.
-- **Node.js & npm:** **Node.js (v20 LTS or newer) and npm are currently missing on the development machine and must be installed before the frontend can be installed or launched locally.**
+- **Node.js & npm:** **Node.js 24 LTS** (`v24.10.0` / `npm 11.6.1` verified locally). Note: if Windows PowerShell `ExecutionPolicy` blocks `npm.ps1`, run `npm.cmd` and `npx.cmd` instead.
 - **Google Gemini API Key:** Required for live analysis via `POST /api/analyze`.
 
 ### Backend Installation (`D:\project_env`)
@@ -182,7 +186,7 @@ D:\Project\BriefReady\
 conda run -p D:\project_env python -m pip install -r D:\Project\BriefReady\backend\requirements.txt
 ```
 
-### Gemini API Configuration (`backend/.env`)
+### Environment Configuration (`backend/.env` & `frontend/.env.local`)
 
 Create `backend/.env` from the example template:
 
@@ -190,23 +194,34 @@ Create `backend/.env` from the example template:
 Copy-Item D:\Project\BriefReady\backend\.env.example D:\Project\BriefReady\backend\.env
 ```
 
-Edit `D:\Project\BriefReady\backend\.env` and supply your key and a supported Gemini model name:
+Edit `D:\Project\BriefReady\backend\.env` and supply your Gemini API key and model name (local development defaults to `APP_ENV=development` with in-memory rate-limit storage and `TURNSTILE_ENABLED=false`; for production on Render, Upstash Redis, Cloudflare Turnstile, `RATE_LIMIT_HMAC_SECRET`, and `ADMIN_USAGE_TOKEN` are mandatory):
 
 ```env
+APP_ENV=development
 GEMINI_API_KEY=<your_google_gemini_api_key>
 GEMINI_MODEL=gemini-2.5-flash
+GEMINI_DAILY_CALL_LIMIT=10
+GEMINI_CALLS_PER_MINUTE=2
+GEMINI_MAX_CONCURRENT_CALLS=1
+GEMINI_MAX_OUTPUT_TOKENS=4096
+GEMINI_MAX_RETRIES=0
+CLIENT_ANALYSES_PER_MINUTE=3
+CLIENT_ANALYSES_PER_DAY=10
 FRONTEND_ORIGIN=http://localhost:3000
+ALLOWED_HOSTS=localhost,127.0.0.1
 ```
 
-> Do not commit `backend/.env` or `frontend/.env.local`. Both are excluded by `.gitignore`.
+> Do not commit `backend/.env` or `frontend/.env.local`. Both are excluded by `.gitignore`. See [docs/security.md](docs/security.md), [docs/quota-management.md](docs/quota-management.md), and [docs/deployment.md](docs/deployment.md) for all production Upstash Redis and Cloudflare Turnstile variables.
 
-### Frontend Installation & Configuration (Once Node.js & npm are installed)
+### Frontend Installation & Configuration
 
 ```powershell
 Copy-Item D:\Project\BriefReady\frontend\.env.example D:\Project\BriefReady\frontend\.env.local
 cd D:\Project\BriefReady\frontend
-npm install
+npm ci
 ```
+
+*(If PowerShell ExecutionPolicy blocks `npm.ps1`, substitute `npm.cmd ci` / `npm.cmd run dev`.)*
 
 ### Starting the Application (Two PowerShell Terminals)
 
@@ -232,11 +247,13 @@ npm run dev
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Service status and non-secret Gemini configuration readiness |
+| `GET` | `/health` | Liveness status and non-secret Gemini/Turnstile flags |
+| `GET` | `/ready` | Production dependency readiness (Redis, Turnstile, HMAC, CORS, Hosts) |
 | `GET` | `/api/samples` | Returns the three illustrative sample request presets |
-| `POST` | `/api/analyze` | Live Gemini extraction + deterministic verification and brief generation |
+| `POST` | `/api/analyze` | Protected live Gemini extraction + deterministic brief generation |
 | `POST` | `/api/analyze/demo` | Clearly labelled sample demo mode restricted to built-in sample presets |
 | `POST` | `/api/brief/rebuild` | Rebuilds brief and checklist after manual reviews or confirmed client answers |
+| `GET` | `/api/admin/usage` | Owner-only aggregated UTC daily metrics (`X-Admin-Token` header required) |
 
 See [docs/api-contract.md](docs/api-contract.md) for full schemas and error codes.
 
@@ -251,29 +268,38 @@ See [docs/api-contract.md](docs/api-contract.md) for full schemas and error code
 cd D:\Project\BriefReady\backend
 conda run -p D:\project_env python -m pytest -v
 
-# Frontend (once Node.js/npm are installed)
+# Frontend (Node.js 24 LTS)
 cd D:\Project\BriefReady\frontend
 npm test
 npm run typecheck
 npm run build
+npm run test:e2e
 ```
 
 ### Actual Verification Status
 
 | Check | Status | Notes |
 | :--- | :--- | :--- |
-| Backend unit & API suite (`pytest -v`) | **Passed (22/22)** | Executed in `D:\project_env`; uses `StubExtractor` and monkeypatched provider errors for deterministic CI-safe validation |
-| FastAPI server smoke test (`uvicorn`) | **Passed** | Verified `GET /health` (200), `GET /api/samples` (200), and `POST /api/analyze/demo` (200) |
-| Live Google Gemini API call | **Not yet tested** | `GEMINI_API_KEY` is not currently configured on this machine |
-| Frontend install, Vitest, TypeScript check, Next.js build | **Not yet executed** | Blocked locally because Node.js and npm are not installed on the machine; `package-lock.json` still needs to be generated via `npm install` |
+| Backend unit, API, security & 32-scenario evaluation suite (`pytest -v`) | **Passed (45/45)** | Executed in `D:\project_env` (`Python 3.12.15`); uses mocked Gemini/Upstash/Siteverify without requiring live credentials |
+| Python dependency & security checks (`pip check`, `pip-audit`) | **Passed** | Zero broken requirements and zero known vulnerabilities across BriefReady's dependency closure |
+| FastAPI server smoke test (`uvicorn`) | **Passed** | Verified `GET /health` (200), `GET /api/samples` (200), `POST /api/analyze/demo` (200), and `POST /api/brief/rebuild` (200) |
+| Frontend install & security audit (`npm ci`, `npm audit`, `npm audit --omit=dev`) | **Passed (0 vulns)** | Verified with Node.js `v24.10.0` / `npm 11.6.1`; includes `postcss@^8.5.34` override & `vitest@4.1.12` |
+| TypeScript strict check (`npm run typecheck`) | **Passed** | Zero errors under `strict: true` |
+| Frontend unit & component suite (`npm test` / Vitest 4.1.12) | **Passed (5/5)** | Includes privacy acknowledgement, Turnstile, `429` Retry-After, and brief editing tests |
+| Next.js production build (`npm run build`) | **Passed** | Built Next.js `15.5.29` static/App Router routes cleanly |
+| Playwright E2E browser suite (`npm run test:e2e`) | **Passed (1/1)** | Executed in Chromium across all 8 screens (desktop & mobile) against live FastAPI + Next.js using Sample Demo Mode |
+| Live Google Gemini, Upstash Redis & Cloudflare Turnstile | **Not yet tested** | Owner credentials (`GEMINI_API_KEY`, `UPSTASH_REDIS_*`, `TURNSTILE_SECRET_KEY`) are not yet configured locally |
 
 ---
 
 ## 15. AI Disclosure, Privacy & Security
 
-- **External Processing:** Submitted request text in live mode is sent server-side to the **Google Gemini API** solely for requirement extraction during the active session. Details are documented in [docs/AI_USAGE.md](docs/AI_USAGE.md).
+- **Gemini Free-Tier Disclosure:** Before live analysis, users must explicitly acknowledge that submitted text is processed via the **Google Gemini API** and that, on the Gemini Free Tier, Google may use submitted content to improve its products. Details are documented in [docs/AI_USAGE.md](docs/AI_USAGE.md).
+- **Quota & Abuse Safeguards:** Per-IP minute/daily HMAC rate limiting, Cloudflare Turnstile bot verification, atomic Redis global minute/daily Gemini caps, distributed concurrency leases, body-size limits (`65536` bytes), output token caps (`4096`), and owner-only usage reporting (`GET /api/admin/usage`) are documented in [docs/security.md](docs/security.md) and [docs/quota-management.md](docs/quota-management.md).
 - **Session-Scoped Handling:** BriefReady does not use a persistent database or user accounts for the MVP, and `backend/app/core/logging.py` logs metadata only (`analysis_id`, character count, requirement counts)—never raw client request text.
-- **Secret Handling:** `GEMINI_API_KEY` is read strictly on the backend from environment variables and is never exposed to the frontend or `/health`.
+- **Security Policy & Reporting:** Responsible private disclosure instructions are documented in [SECURITY.md](SECURITY.md).
+- **Automated Audits:** `.github/workflows/ci.yml` pins Actions to immutable commit SHAs, restricts `GITHUB_TOKEN` to `contents: read`, and enforces `pip-audit`, `npm audit`, secret scanning, Pytest, Vitest, Next.js build, and Playwright E2E checks. Weekly dependency alerts/updates are configured in `.github/dependabot.yml`.
+- **Secret Handling:** Server secrets (`GEMINI_API_KEY`, `UPSTASH_REDIS_REST_TOKEN`, `TURNSTILE_SECRET_KEY`, `RATE_LIMIT_HMAC_SECRET`, `ADMIN_USAGE_TOKEN`) remain strictly server-side; `RATE_LIMIT_HMAC_SECRET` and `ADMIN_USAGE_TOKEN` enforce a `>= 32`-character minimum in production.
 
 ---
 
@@ -291,11 +317,11 @@ Full planned responsibility breakdown is maintained in [docs/contributions.md](d
 ### Current Limitations
 - No persistent database storage; refreshing the browser clears the active session.
 - Live extraction depends on configuring a valid `GEMINI_API_KEY` and `GEMINI_MODEL`.
-- Frontend dependencies, `package-lock.json`, and browser verification await local Node.js installation.
 - Contradiction and dependency engines rely on rule-based heuristics paired with LLM extraction and always require human review.
+- `eslint` / `eslint-config-next` are not listed in `frontend/package.json` `devDependencies`, so `npm run lint` is not yet enforced independently (`next build` still runs Next.js type/lint validation).
 
 ### Future Roadmap
-- Live end-to-end validation against configured Gemini models and Playwright E2E execution once Node.js is installed.
+- Live end-to-end verification against configured Gemini API credentials (`GEMINI_API_KEY` + `GEMINI_MODEL`).
 - Optional export templates (JSON scoping export, structured client sign-off diff view).
 - Expanded domain checklists and configurable rule sets.
 

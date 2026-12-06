@@ -247,6 +247,13 @@ describe("BriefReady Frontend Workflows", () => {
     });
 
     const submitBtn = screen.getByRole("button", { name: /Analyse Request/i });
+    expect(submitBtn).toBeDisabled();
+
+    const privacyCheckbox = screen.getByLabelText(
+      /Your project request will be processed using the Google Gemini API/i
+    );
+    fireEvent.click(privacyCheckbox);
+    expect(submitBtn).toBeEnabled();
     fireEvent.click(submitBtn);
 
     expect(screen.getByText(/Analysing Request/i)).toBeInTheDocument();
@@ -330,6 +337,11 @@ describe("BriefReady Frontend Workflows", () => {
     fireEvent.change(textarea, {
       target: { value: MOCK_ANALYSIS.original_request },
     });
+    fireEvent.click(
+      screen.getByLabelText(
+        /Your project request will be processed using the Google Gemini API/i
+      )
+    );
     fireEvent.click(screen.getByRole("button", { name: /Analyse Request/i }));
 
     await waitFor(() => {
@@ -389,6 +401,20 @@ describe("BriefReady Frontend Workflows", () => {
       "Updated overview for client sign-off."
     );
 
+    const objectivesInput = screen.getByLabelText("2. Project Objectives");
+    fireEvent.change(objectivesInput, {
+      target: { value: "Deliver online storefront\nSupport mobile browsers" },
+    });
+    expect((objectivesInput as HTMLTextAreaElement).value).toBe(
+      "Deliver online storefront\nSupport mobile browsers"
+    );
+    fireEvent.change(objectivesInput, {
+      target: { value: "Deliver online storefront\n" },
+    });
+    expect((objectivesInput as HTMLTextAreaElement).value).toBe(
+      "Deliver online storefront\n"
+    );
+
     const addInput = screen.getByPlaceholderText(/Add deliverable checklist item/i);
     fireEvent.change(addInput, { target: { value: "Deployment runbook" } });
     fireEvent.click(screen.getByRole("button", { name: /Add Item/i }));
@@ -432,5 +458,71 @@ describe("BriefReady Frontend Workflows", () => {
     });
     expect(txt).toContain("BRIEFREADY PROJECT BRIEF");
     expect(txt).toContain("Illustrative Sample Demonstration Mode");
+  });
+
+  it("displays Retry-After guidance on HTTP 429 rate-limit responses while keeping input intact", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              status: "ok",
+              service: "BriefReady API",
+              version: "0.2.0",
+              gemini_configured: true,
+              gemini_model: "gemini-2.5-flash",
+              turnstile_enabled: false,
+              config_message: null,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/api/samples")) {
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+      }
+      if (url.endsWith("/api/analyze")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              detail: {
+                code: "CLIENT_RATE_LIMIT_EXCEEDED",
+                message: "Too many analysis requests from your connection.",
+                retry_after: 42,
+                preserve_input: true,
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "42" } }
+          )
+        );
+      }
+      return Promise.reject(new Error("Unexpected fetch"));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <AnalysisProvider>
+        <RequestWorkspace />
+      </AnalysisProvider>
+    );
+
+    const textarea = screen.getByLabelText(/Original Client Message/i);
+    fireEvent.change(textarea, {
+      target: { value: "Create a 3-page website for our bakery." },
+    });
+    fireEvent.click(
+      screen.getByLabelText(
+        /Your project request will be processed using the Google Gemini API/i
+      )
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Analyse Request/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/42 second\(s\)/i)).toBeInTheDocument();
+    });
+    expect((textarea as HTMLTextAreaElement).value).toBe(
+      "Create a 3-page website for our bakery."
+    );
   });
 });

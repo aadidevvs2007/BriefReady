@@ -212,8 +212,11 @@ def build_deterministic_brief(
     if not outstanding_decisions:
         outstanding_decisions = ["No unresolved decisions remaining."]
 
+    draft_prefix = "[Draft AI Suggestion — Requires Client Review]"
     draft_criteria = [
-        f"[Draft AI Suggestion — Requires Client Review] {item}"
+        item.strip()
+        if item.strip().startswith(draft_prefix)
+        else f"{draft_prefix} {item.strip()}"
         for item in draft_acceptance_criteria_suggestions
         if item.strip()
     ]

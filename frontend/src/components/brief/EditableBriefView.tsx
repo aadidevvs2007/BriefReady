@@ -51,13 +51,7 @@ function EditableListSection({
           aria-label={title}
           rows={Math.max(3, Math.min(8, items.length + 1))}
           value={value}
-          onChange={(e) =>
-            onChange(
-              e.target.value
-                .split("\n")
-                .filter((line, idx, arr) => idx < arr.length - 1 || line !== "")
-            )
-          }
+          onChange={(e) => onChange(e.target.value.split("\n"))}
           className="leading-relaxed"
         />
         <p className="mt-1 text-xs text-slate-400">One item per line.</p>

@@ -237,3 +237,27 @@ def test_brief_builder_restrictions_and_implied_feature_guard():
     assert any("To be confirmed" in item for item in brief.outstanding_decisions)
     assert all("Draft AI Suggestion" in item for item in brief.draft_acceptance_criteria_suggestions)
     assert any(not item.confirmed and item.status_label == "To be confirmed" for item in checklist)
+
+
+def test_unicode_punctuation_evidence_and_mixed_case_ambiguity():
+    text = "Build a café site — “L’Atelier” — with a Modern layout and modern typography."
+    matches = find_exact_evidence_matches(text, "“L’Atelier”")
+    assert len(matches) == 1
+    assert text[matches[0].start : matches[0].end] == "“L’Atelier”"
+
+    vague = analyze_ambiguity(text, [], [])
+    modern_items = [v for v in vague if v.term.lower() == "modern"]
+    assert len(modern_items) == 1
+    assert len(modern_items[0].evidence_matches) == 2
+
+
+def test_static_vs_dynamic_conflict_detection():
+    text = "Build a purely static website with no backend. Users need user accounts."
+    reqs = [
+        _make_req("REQ-001", "No Backend", "Static only", "technical", "CONFIRMED", "no backend"),
+        _make_req("REQ-002", "Accounts", "Login", "functional", "CONFIRMED", "user accounts"),
+    ]
+    conflicts = detect_contradictions(text, reqs, [])
+    assert len(conflicts) == 1
+    assert conflicts[0].needs_human_review is True
+    assert set(conflicts[0].requirement_ids) == {"REQ-001", "REQ-002"}

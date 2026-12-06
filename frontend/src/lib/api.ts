@@ -18,22 +18,29 @@ export class ApiError extends Error {
   status: number;
   code: string;
   preserveInput: boolean;
+  retryAfter: number | null;
 
   constructor(
     message: string,
     status = 500,
     code = "API_ERROR",
-    preserveInput = true
+    preserveInput = true,
+    retryAfter: number | null = null
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.preserveInput = preserveInput;
+    this.retryAfter = retryAfter;
   }
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
+  const retryHeader = res.headers.get("Retry-After");
+  const parsedRetry = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
+  const retryAfter = Number.isFinite(parsedRetry) ? parsedRetry : null;
+
   try {
     const body = await res.json();
     if (body?.detail && typeof body.detail === "object") {
@@ -41,15 +48,16 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
         body.detail.message || "Request failed.",
         res.status,
         body.detail.code || "API_ERROR",
-        body.detail.preserve_input ?? true
+        body.detail.preserve_input ?? true,
+        body.detail.retry_after ?? retryAfter
       );
     }
     if (Array.isArray(body?.detail)) {
       const firstMsg = body.detail[0]?.msg || "Invalid request input.";
-      return new ApiError(firstMsg, res.status, "VALIDATION_ERROR", true);
+      return new ApiError(firstMsg, res.status, "VALIDATION_ERROR", true, retryAfter);
     }
     if (typeof body?.detail === "string") {
-      return new ApiError(body.detail, res.status, "API_ERROR", true);
+      return new ApiError(body.detail, res.status, "API_ERROR", true, retryAfter);
     }
   } catch {
     // Non-JSON response fallback
@@ -58,7 +66,8 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
     `Server responded with HTTP ${res.status}. Your input has been preserved.`,
     res.status,
     "HTTP_ERROR",
-    true
+    true,
+    retryAfter
   );
 }
 

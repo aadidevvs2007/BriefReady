@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
+import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +35,11 @@ export function RequestWorkspace() {
     setOptionalProjectType,
     samples,
     backendHealth,
+    privacyAcknowledged,
+    setPrivacyAcknowledged,
+    turnstileToken,
+    setTurnstileToken,
+    turnstileResetSignal,
     isAnalyzing,
     errorMessage,
     errorCode,
@@ -46,6 +52,13 @@ export function RequestWorkspace() {
   const charCount = originalRequest.length;
   const isOverLimit = charCount > MAX_REQUEST_CHARS;
   const isEmpty = !originalRequest.trim();
+
+  const turnstileSiteKey =
+    process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() || "";
+  const needsTurnstileToken =
+    Boolean(turnstileSiteKey) || Boolean(backendHealth?.turnstile_enabled);
+  const turnstileBlockedByMissingSiteKey =
+    Boolean(backendHealth?.turnstile_enabled) && !turnstileSiteKey;
 
   const matchesSample = samples.some(
     (s) => s.original_request.trim() === originalRequest.trim()
@@ -157,12 +170,57 @@ export function RequestWorkspace() {
                 </Alert>
               )}
 
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs leading-relaxed text-amber-950">
+                <label
+                  htmlFor="privacy-ack-checkbox"
+                  className="flex cursor-pointer items-start gap-2.5"
+                >
+                  <input
+                    id="privacy-ack-checkbox"
+                    type="checkbox"
+                    checked={privacyAcknowledged}
+                    onChange={(e) => setPrivacyAcknowledged(e.target.checked)}
+                    disabled={isAnalyzing}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-600"
+                  />
+                  <span>
+                    Your project request will be processed using the Google
+                    Gemini API. When using the Gemini Free Tier, submitted
+                    content may be used by Google to improve its products. Do
+                    not submit confidential client information unless you have
+                    permission to share it.
+                  </span>
+                </label>
+              </div>
+
+              {turnstileSiteKey && (
+                <TurnstileWidget
+                  siteKey={turnstileSiteKey}
+                  resetSignal={turnstileResetSignal}
+                  onTokenChange={setTurnstileToken}
+                />
+              )}
+
+              {turnstileBlockedByMissingSiteKey && (
+                <Alert variant="warning" className="text-xs">
+                  Turnstile bot protection is enabled on the backend, but{" "}
+                  <code>NEXT_PUBLIC_TURNSTILE_SITE_KEY</code> is not configured
+                  on the frontend.
+                </Alert>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
                     type="button"
                     onClick={handleAnalyze}
-                    disabled={isAnalyzing || isEmpty || isOverLimit}
+                    disabled={
+                      isAnalyzing ||
+                      isEmpty ||
+                      isOverLimit ||
+                      !privacyAcknowledged ||
+                      (needsTurnstileToken && !turnstileToken)
+                    }
                   >
                     {isAnalyzing ? (
                       <>

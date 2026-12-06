@@ -1,7 +1,9 @@
-"""Application configuration loaded from environment variables."""
+"""Application configuration and production security validation."""
 
 from functools import lru_cache
-from typing import List
+import secrets
+from typing import Dict, List, Literal
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +24,9 @@ SUPPORTED_GEMINI_MODELS = {
     "gemini-1.5-pro",
 }
 
+MIN_SECRET_LENGTH = 32
+_DEV_EPHEMERAL_HMAC_SECRET = secrets.token_hex(32)
+
 
 class Settings(BaseSettings):
     """Runtime settings for the BriefReady FastAPI backend."""
@@ -32,25 +37,137 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    app_env: Literal["development", "test", "production"] = "development"
+    app_name: str = "BriefReady API"
+    app_version: str = "0.2.0"
+
+    # Gemini API configuration
     gemini_api_key: str = ""
     gemini_model: str = ""
-    frontend_origin: str = "http://localhost:3000"
-    request_max_chars: int = 12000
+    gemini_daily_call_limit: int = 10
+    gemini_calls_per_minute: int = 2
+    gemini_max_concurrent_calls: int = 1
+    gemini_max_output_tokens: int = 4096
+    gemini_max_retries: int = 0
     gemini_timeout_seconds: float = 45.0
-    gemini_max_retries: int = 2
-    app_name: str = "BriefReady API"
-    app_version: str = "0.1.0"
+
+    # Client/IP rate limiting
+    client_analyses_per_minute: int = 3
+    client_analyses_per_day: int = 10
+    demo_analyses_per_minute: int = 12
+    brief_rebuilds_per_minute: int = 20
+
+    # Input and HTTP body bounds
+    max_request_chars: int = 12000
+    max_request_body_bytes: int = 65536
+
+    # Upstash Redis REST credentials
+    upstash_redis_rest_url: str = ""
+    upstash_redis_rest_token: str = ""
+
+    # HMAC secret for privacy-preserving IP hashing
+    rate_limit_hmac_secret: str = ""
+
+    # Cloudflare Turnstile bot protection
+    turnstile_enabled: bool = False
+    turnstile_secret_key: str = ""
+    turnstile_allowed_hostnames: str = "localhost,127.0.0.1"
+    turnstile_expected_action: str = "briefready_analyze"
+    turnstile_timeout_seconds: float = 5.0
+
+    # Owner-only usage endpoint authentication
+    admin_usage_token: str = ""
+
+    # CORS, host validation & reverse proxy settings
+    frontend_origin: str = "http://localhost:3000"
+    allowed_hosts: str = "localhost,127.0.0.1"
+    trust_proxy_headers: bool = False
+
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def normalize_app_env(cls, value: str) -> str:
+        """Normalize APP_ENV case-insensitively."""
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        """Return True when running in production mode."""
+        return self.app_env == "production"
+
+    @property
+    def request_max_chars(self) -> int:
+        """Backward-compatible alias for max_request_chars."""
+        return self.max_request_chars
+
+    @property
+    def effective_max_retries(self) -> int:
+        """Cap controlled retries at most once to protect Free Tier quota."""
+        return max(0, min(1, self.gemini_max_retries))
+
+    @property
+    def redis_configured(self) -> bool:
+        """Return True when both Upstash Redis REST URL and token are set."""
+        return bool(
+            self.upstash_redis_rest_url.strip()
+            and self.upstash_redis_rest_token.strip()
+        )
 
     @property
     def cors_origins(self) -> List[str]:
-        """Parse comma-separated allowed origins plus local dev defaults."""
-        raw = [item.strip() for item in self.frontend_origin.split(",") if item.strip()]
+        """Parse allowed CORS origins without allowing wildcards in production."""
+        raw = [
+            item.strip().rstrip("/")
+            for item in self.frontend_origin.split(",")
+            if item.strip()
+        ]
+        if self.is_production:
+            return [origin for origin in raw if origin != "*"]
+
         defaults = ["http://localhost:3000", "http://127.0.0.1:3000"]
         combined: List[str] = []
         for origin in raw + defaults:
-            if origin not in combined:
+            if origin != "*" and origin not in combined:
                 combined.append(origin)
         return combined
+
+    @property
+    def allowed_hosts_list(self) -> List[str]:
+        """Parse trusted Host header entries."""
+        hosts = [
+            item.strip().lower()
+            for item in self.allowed_hosts.split(",")
+            if item.strip()
+        ]
+        if self.is_production:
+            return [h for h in hosts if h != "*"]
+        for local_host in ("localhost", "127.0.0.1", "testserver"):
+            if local_host not in hosts:
+                hosts.append(local_host)
+        return hosts
+
+    @property
+    def turnstile_hostnames_list(self) -> List[str]:
+        """Parse allowed Turnstile widget hostnames."""
+        return [
+            item.strip().lower()
+            for item in self.turnstile_allowed_hostnames.split(",")
+            if item.strip()
+        ]
+
+    def get_hmac_secret(self) -> str:
+        """Return configured HMAC secret, enforcing >= 32 chars in production."""
+        configured = self.rate_limit_hmac_secret.strip()
+        if self.is_production:
+            if len(configured) < MIN_SECRET_LENGTH:
+                raise ValueError(
+                    f"RATE_LIMIT_HMAC_SECRET is required and must be at least {MIN_SECRET_LENGTH} characters in production."
+                )
+            return configured
+        if configured:
+            return configured
+        return _DEV_EPHEMERAL_HMAC_SECRET
 
 
 def validate_gemini_configuration(settings: Settings) -> tuple[bool, str]:
@@ -58,14 +175,14 @@ def validate_gemini_configuration(settings: Settings) -> tuple[bool, str]:
     if not settings.gemini_api_key or not settings.gemini_api_key.strip():
         return (
             False,
-            "GEMINI_API_KEY is not configured on the server. Set GEMINI_API_KEY and GEMINI_MODEL in backend/.env to run live analysis.",
+            "GEMINI_API_KEY is not configured on the server. Set GEMINI_API_KEY and GEMINI_MODEL to run live analysis.",
         )
 
     model_name = settings.gemini_model.strip()
     if not model_name:
         return (
             False,
-            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-2.5-flash) in backend/.env.",
+            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-2.5-flash).",
         )
 
     normalized = model_name.removeprefix("models/")
@@ -79,6 +196,112 @@ def validate_gemini_configuration(settings: Settings) -> tuple[bool, str]:
         )
 
     return True, normalized
+
+
+def validate_turnstile_configuration(settings: Settings) -> tuple[bool, str]:
+    """Verify Turnstile configuration; production requires Turnstile enabled with secrets."""
+    if settings.is_production and not settings.turnstile_enabled:
+        return (
+            False,
+            "TURNSTILE_ENABLED must be true in production to protect live Gemini analysis.",
+        )
+
+    if settings.turnstile_enabled:
+        if not settings.turnstile_secret_key.strip():
+            return (
+                False,
+                "TURNSTILE_SECRET_KEY is missing while Turnstile protection is required.",
+            )
+        if not settings.turnstile_hostnames_list:
+            return (
+                False,
+                "TURNSTILE_ALLOWED_HOSTNAMES must list at least one hostname.",
+            )
+        if not settings.turnstile_expected_action.strip():
+            return (
+                False,
+                "TURNSTILE_EXPECTED_ACTION must be configured.",
+            )
+
+    return True, "ok"
+
+
+def validate_admin_configuration(settings: Settings) -> tuple[bool, str]:
+    """Verify ADMIN_USAGE_TOKEN presence and minimum length in production."""
+    token = settings.admin_usage_token.strip()
+    if not token:
+        return False, "ADMIN_USAGE_TOKEN is not configured."
+    if settings.is_production and len(token) < MIN_SECRET_LENGTH:
+        return (
+            False,
+            f"ADMIN_USAGE_TOKEN must be at least {MIN_SECRET_LENGTH} characters in production.",
+        )
+    return True, "ok"
+
+
+def validate_production_readiness(
+    settings: Settings, redis_reachable: bool
+) -> Dict[str, object]:
+    """Evaluate overall production security readiness without leaking secrets."""
+    gemini_ok, gemini_msg = validate_gemini_configuration(settings)
+    turnstile_ok, turnstile_msg = validate_turnstile_configuration(settings)
+    redis_ok = (not settings.is_production) or (
+        settings.redis_configured and redis_reachable
+    )
+    hmac_value = settings.rate_limit_hmac_secret.strip()
+    hmac_ok = (not settings.is_production) or (len(hmac_value) >= MIN_SECRET_LENGTH)
+    admin_ok_flag, admin_msg = validate_admin_configuration(settings)
+    admin_ok = (not settings.is_production) or admin_ok_flag
+    cors_ok = (not settings.is_production) or bool(settings.cors_origins)
+    hosts_ok = (not settings.is_production) or bool(settings.allowed_hosts_list)
+
+    missing_or_unready: List[str] = []
+    if not gemini_ok:
+        missing_or_unready.append(gemini_msg)
+    if not turnstile_ok:
+        missing_or_unready.append(turnstile_msg)
+    if settings.is_production and not settings.redis_configured:
+        missing_or_unready.append(
+            "UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are required in production."
+        )
+    elif settings.is_production and not redis_reachable:
+        missing_or_unready.append("Configured Upstash Redis store is unreachable.")
+    if not hmac_ok:
+        missing_or_unready.append(
+            f"RATE_LIMIT_HMAC_SECRET is required and must be at least {MIN_SECRET_LENGTH} characters in production."
+        )
+    if not admin_ok:
+        missing_or_unready.append(admin_msg)
+    if not cors_ok:
+        missing_or_unready.append("FRONTEND_ORIGIN must specify non-wildcard origin(s) in production.")
+    if not hosts_ok:
+        missing_or_unready.append("ALLOWED_HOSTS must specify trusted host(s) in production.")
+
+    ready = (
+        gemini_ok
+        and turnstile_ok
+        and redis_ok
+        and hmac_ok
+        and admin_ok
+        and cors_ok
+        and hosts_ok
+    )
+
+    return {
+        "ready": ready,
+        "app_env": settings.app_env,
+        "checks": {
+            "gemini_configured": gemini_ok,
+            "turnstile_ready": turnstile_ok,
+            "redis_configured": settings.redis_configured,
+            "redis_reachable": redis_reachable if settings.redis_configured else None,
+            "hmac_secret_configured": hmac_ok if settings.is_production else bool(hmac_value),
+            "admin_usage_configured": admin_ok_flag,
+            "cors_configured": cors_ok,
+            "allowed_hosts_configured": hosts_ok,
+        },
+        "issues": missing_or_unready,
+    }
 
 
 @lru_cache(maxsize=1)

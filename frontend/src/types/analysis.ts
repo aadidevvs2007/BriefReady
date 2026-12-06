@@ -126,9 +126,21 @@ export interface AnalysisCounts {
   potential_contradictions: number;
 }
 
+export interface TokenUsageMetadata {
+  model_used: string | null;
+  provider_calls_attempted: number;
+  provider_calls_succeeded: number;
+  usage_metadata_available: boolean;
+  prompt_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+}
+
 export interface AnalysisRequestPayload {
   original_request: string;
   optional_project_type?: string | null;
+  turnstile_token?: string | null;
+  privacy_acknowledged: boolean;
 }
 
 export interface AnalysisResponse {
@@ -148,6 +160,7 @@ export interface AnalysisResponse {
   deliverables_checklist: DeliverableChecklistItem[];
   generated_brief: GeneratedBrief;
   analysis_warnings: string[];
+  usage_metadata?: TokenUsageMetadata | null;
   disclosure: string;
 }
 
@@ -164,8 +177,11 @@ export interface BackendHealth {
   status: string;
   service: string;
   version: string;
+  app_env?: string;
   gemini_configured: boolean;
   gemini_model: string | null;
+  turnstile_enabled?: boolean;
+  turnstile_ready?: boolean;
   config_message: string | null;
 }
 
@@ -186,7 +202,9 @@ export interface BriefRebuildRequestPayload {
   missing_decisions: MissingDecision[];
   clarification_questions: ClarificationQuestion[];
   confirmed_client_answers: Record<string, string>;
+  draft_acceptance_criteria_suggestions: string[];
   optional_ai_suggestions: string[];
+  contradictions_count: number;
 }
 
 export interface BriefRebuildResponsePayload {

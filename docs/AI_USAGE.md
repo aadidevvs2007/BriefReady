@@ -4,34 +4,36 @@ This document describes how artificial intelligence, external APIs, and developm
 
 ---
 
-## 1. Google Gemini API Role in BriefReady
+## 1. Google Gemini API Role & Free-Tier Privacy Disclosure
 
 BriefReady uses the **Google Gemini API** exclusively on the backend (`backend/app/intelligence/extraction.py`) via the official `google-genai` Python SDK.
 
-- **Scoped Role:** Gemini interprets the informal project request and returns a structured JSON payload (`LLMExtractionOutput`) containing candidate requirements, exact verbatim quotations, vague-term signals, semantic contradiction candidates, and optional draft suggestions.
-- **Validation Boundary:** The model does **not** author the final confirmed brief. All model-proposed quotations are verified character-for-character in Python (`backend/app/intelligence/evidence.py`), and the final brief and deliverables checklist are assembled deterministically (`backend/app/intelligence/brief_builder.py`).
-- **Model Selection:** The model identifier is never hardcoded. It is read at runtime from `GEMINI_MODEL` in `backend/.env` and validated in `backend/app/core/config.py` (`validate_gemini_configuration`).
+- **Free-Tier Data Handling Disclosure:** The owner uses Google's Gemini API Free Tier. Under Google's published pricing/terms for the Gemini Free Tier, submitted content may be used by Google to improve its products. BriefReady displays a clear notice and requires explicit user acknowledgement (`privacy_acknowledged: true`) before sending any live request to Gemini:
+  > *"Your project request will be processed using the Google Gemini API. When using the Gemini Free Tier, submitted content may be used by Google to improve its products. Do not submit confidential client information unless you have permission to share it."*
+- **Upgrading to Paid Tier:** If the owner later switches to a paid Gemini API billing tier with different data-retention/training terms, the disclosure text and this document must be updated explicitly to reflect the active tier's terms.
+- **Scoped Role & Bounds:** Gemini performs a single structured JSON extraction call bounded by `GEMINI_MAX_OUTPUT_TOKENS` (`4096` default), with `tools=None` (no Search or Maps grounding) and SDK auto-retries disabled (`attempts=1`). Python verifies every verbatim quotation and assembles the brief deterministically.
+- **Model Selection:** Read from `GEMINI_MODEL` in `backend/.env` and validated against supported Gemini models in `backend/app/core/config.py`.
 
 ---
 
 ## 2. Development Assistance & Human Review
 
-- **Development Assistant:** Google **Antigravity** was used as an AI coding and documentation assistant during architecture scaffolding, implementation, test authoring, and repository audit preparation.
-- **Team Responsibility:** All source code, schemas, intelligence heuristics, security controls, and documentation remain the responsibility of the project team (**Aadidev VS** and **Varshini RV**), who review, verify, and test every change before acceptance or publication.
+- **Development Assistant:** Google **Antigravity** was used as an AI coding and documentation assistant during implementation, security hardening, test authoring, and documentation.
+- **Team Responsibility:** **Aadidev VS** and **Varshini RV** review, audit, and test all code, security controls, and documentation before acceptance or publication.
 
 ---
 
-## 3. Input Data & Sample Test Data
+## 3. Input Data & Synthetic Test Data
 
-- **Primary Runtime Input:** User-submitted project requests pasted into the Request Workspace (`POST /api/analyze`). Submitted text is processed in memory during the active session, is not persisted in any database, and is excluded from application logs (`backend/app/core/logging.py`).
-- **Synthetic Sample Data:** Three illustrative sample presets in `backend/app/services/sample_data.py` (`frontend/src/lib/samples.ts`) and five synthetic test scenarios in `test-data/sample_requests.json` were authored specifically for testing and demonstration.
-- **No External Datasets:** No external user-research datasets, proprietary client datasets, or third-party benchmark corpora were used to build or evaluate this MVP.
+- **Primary Runtime Input:** User-submitted requests pasted into `/workspace`. Requests are processed in memory for the active session, never saved to a server database, and excluded from logs (`backend/app/core/logging.py`).
+- **Synthetic Sample Data:** Three illustrative sample presets (`backend/app/services/sample_data.py`) and 32 labelled synthetic evaluation scenarios (`test-data/sample_requests.json`) were created solely for testing and demonstration.
+- **No External Datasets:** No external user-research or proprietary client datasets were used.
 
 ---
 
 ## 4. External Services & Core Libraries
 
-- **External AI Service:** Google Gemini API (`google-genai` SDK) — active only when `GEMINI_API_KEY` and `GEMINI_MODEL` are configured and `/api/analyze` is invoked.
-- **Backend Libraries:** FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`, `python-dotenv`, HTTPX, Pytest.
-- **Frontend Libraries:** Next.js, React, TypeScript, Tailwind CSS, `lucide-react`, `clsx`, `tailwind-merge`, `class-variance-authority`, Vitest, React Testing Library, Playwright.
-- **Deployment Targets (Configured Only, Not Deployed):** Render (`render.yaml`) and Vercel (`frontend/vercel.json`).
+- **AI Provider:** Google Gemini API (`google-genai` SDK) — active only on `/api/analyze` when `GEMINI_API_KEY` and `GEMINI_MODEL` are configured.
+- **Distributed Quota & Rate Limiting:** Upstash Redis (`upstash-redis`, `upstash-ratelimit`) in production; explicit in-memory development store in local dev/tests.
+- **Bot Protection:** Cloudflare Turnstile (`challenges.cloudflare.com/turnstile/v0/siteverify`).
+- **Hosting Targets (Prepared, Not Deployed Automatically):** Render (`render.yaml`) and Vercel (`frontend/vercel.json`).

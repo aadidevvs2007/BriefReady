@@ -4,7 +4,7 @@ import re
 from typing import Dict, List, Tuple
 from app.intelligence.evidence import find_exact_evidence_matches
 from app.intelligence.extraction import LLMVagueTermSignal
-from app.schemas.analysis import Requirement, VagueTerm
+from app.schemas.analysis import EvidenceMatch, Requirement, VagueTerm
 
 
 # Deterministic lexicon of common ambiguous scoping phrases and why they matter.
@@ -209,7 +209,14 @@ def analyze_ambiguity(
                 continue
 
             matched_text = original_request[match.start() : match.end()]
-            all_matches = find_exact_evidence_matches(original_request, matched_text)
+            all_matches = [
+                EvidenceMatch(
+                    start=m.start(),
+                    end=m.end(),
+                    matched_text=original_request[m.start() : m.end()],
+                )
+                for m in pattern.finditer(original_request)
+            ]
             for am in all_matches:
                 seen_keys.add((phrase_lower, am.start))
 

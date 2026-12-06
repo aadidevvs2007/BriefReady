@@ -1,9 +1,19 @@
-"""FastAPI route definitions for BriefReady."""
+"""FastAPI route definitions for BriefReady with layered quota, rate-limit, and Turnstile protections."""
 
+import hmac
+from typing import Optional
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 
-from app.core.config import Settings, get_settings, validate_gemini_configuration
+from app.core.config import (
+    Settings,
+    get_settings,
+    validate_admin_configuration,
+    validate_gemini_configuration,
+    validate_production_readiness,
+    validate_turnstile_configuration,
+)
 from app.core.logging import get_logger, log_analysis_event
 from app.intelligence.brief_builder import (
     build_deterministic_brief,
@@ -13,6 +23,7 @@ from app.intelligence.brief_builder import (
 from app.intelligence.extraction import (
     AIConfigurationError,
     AIProviderError,
+    AIProviderQuotaError,
     AIResponseValidationError,
 )
 from app.schemas.analysis import (
@@ -22,11 +33,34 @@ from app.schemas.analysis import (
     BriefRebuildResponse,
 )
 from app.services.analyzer import assemble_analysis_response, run_analysis_pipeline
+from app.services.gemini_quota import (
+    ConcurrencyLimitExceededError,
+    GeminiQuotaCoordinator,
+    GlobalQuotaExceededError,
+)
+from app.services.quota_store import (
+    QuotaStore,
+    QuotaStoreUnavailableError,
+    get_quota_store,
+    utc_date_str,
+)
+from app.services.rate_limit import (
+    ClientRateLimitExceededError,
+    UntrustedClientIPHeaderError,
+    enforce_analysis_client_rate_limit,
+    enforce_auxiliary_rate_limit,
+)
 from app.services.sample_data import (
     SAMPLE_EXTRACTION_FIXTURES,
     SAMPLE_PRESETS,
     SampleRequestPreset,
     find_matching_sample_preset,
+)
+from app.services.turnstile import (
+    TurnstileConfigurationError,
+    TurnstileServiceUnavailableError,
+    TurnstileVerificationError,
+    verify_turnstile_token,
 )
 
 
@@ -34,18 +68,58 @@ router = APIRouter()
 logger = get_logger("briefready.api")
 
 
+def _rate_limit_response(
+    *, code: str, message: str, retry_after: int
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(max(1, retry_after))},
+        content={
+            "detail": {
+                "code": code,
+                "message": message,
+                "retry_after": max(1, retry_after),
+                "preserve_input": True,
+            }
+        },
+    )
+
+
 @router.get("/health")
 def health_check(settings: Settings = Depends(get_settings)) -> dict:
-    """Return service health and non-secret Gemini configuration readiness."""
+    """Return liveness health and non-secret Gemini/Turnstile readiness flags."""
     configured, detail = validate_gemini_configuration(settings)
+    turnstile_ok, _ = validate_turnstile_configuration(settings)
     return {
         "status": "ok",
         "service": settings.app_name,
         "version": settings.app_version,
+        "app_env": settings.app_env,
         "gemini_configured": configured,
         "gemini_model": detail if configured else None,
+        "turnstile_enabled": settings.turnstile_enabled,
+        "turnstile_ready": turnstile_ok,
         "config_message": None if configured else detail,
     }
+
+
+@router.get("/ready")
+def readiness_check(
+    response: Response, settings: Settings = Depends(get_settings)
+) -> dict:
+    """Report production security dependency readiness without leaking secrets."""
+    redis_reachable = False
+    if settings.redis_configured:
+        try:
+            store = get_quota_store(settings)
+            redis_reachable = store.ping()
+        except Exception:
+            redis_reachable = False
+
+    report = validate_production_readiness(settings, redis_reachable)
+    if settings.is_production and not report["ready"]:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return report
 
 
 @router.get("/api/samples", response_model=list[SampleRequestPreset])
@@ -57,11 +131,162 @@ def list_sample_presets() -> list[SampleRequestPreset]:
 @router.post("/api/analyze", response_model=AnalysisResponse)
 def analyze_project_request(
     payload: AnalysisRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
-) -> AnalysisResponse:
-    """Run live Gemini requirement extraction and deterministic scoping intelligence."""
+) -> AnalysisResponse | JSONResponse:
+    """Run protected live Gemini requirement extraction and deterministic scoping intelligence.
+
+    Processing order:
+      1. HTTP body size (enforced by BodySizeLimitMiddleware)
+      2. Pydantic schema validation + configured max_request_chars + privacy acknowledgement
+      3. Resolve quota store (fail closed in production if Redis is missing/unreachable)
+      4. Client IP resolution & per-IP minute/daily rate limiting
+      5. Cloudflare Turnstile verification (when enabled / required in production)
+      6. Central Gemini quota reservation & concurrency lease acquisition
+      7. Single bounded Gemini extraction call & deterministic pipeline
+    """
+    if len(payload.original_request) > settings.max_request_chars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "INPUT_TOO_LONG",
+                "message": f"Project request exceeds configured limit of {settings.max_request_chars} characters.",
+                "preserve_input": True,
+            },
+        )
+
+    if not payload.privacy_acknowledged:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "PRIVACY_ACKNOWLEDGEMENT_REQUIRED",
+                "message": "Please acknowledge the Google Gemini API processing disclosure before submitting a live request.",
+                "preserve_input": True,
+            },
+        )
+
     try:
-        return run_analysis_pipeline(payload, settings)
+        store: QuotaStore = get_quota_store(settings)
+        if settings.is_production and not store.ping():
+            raise QuotaStoreUnavailableError(
+                "Distributed Upstash Redis quota store is unreachable in production."
+            )
+    except QuotaStoreUnavailableError as exc:
+        logger.error("Quota store unavailable: %s", str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Rate-limit and quota protection service is temporarily unavailable. Live analysis cannot run until it recovers.",
+                "preserve_input": True,
+            },
+        ) from exc
+
+    # Per-IP rate limiting (before Turnstile & Gemini)
+    try:
+        client_ip, _ = enforce_analysis_client_rate_limit(request, settings, store)
+    except UntrustedClientIPHeaderError as exc:
+        store.increment_metric(utc_date_str(), "blocked_requests")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "UNTRUSTED_CLIENT_IP",
+                "message": "Unable to verify client connection address.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except ClientRateLimitExceededError as exc:
+        return _rate_limit_response(
+            code="CLIENT_RATE_LIMIT_EXCEEDED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Rate-limit service is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
+
+    # Turnstile server-side verification (before Gemini quota reservation)
+    try:
+        verify_turnstile_token(
+            token=payload.turnstile_token,
+            client_ip=client_ip,
+            settings=settings,
+            store=store,
+        )
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Replay-protection store is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except TurnstileConfigurationError as exc:
+        logger.error("Turnstile misconfiguration: %s", str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "TURNSTILE_NOT_CONFIGURED",
+                "message": "Bot protection is not properly configured on the server.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except TurnstileServiceUnavailableError as exc:
+        logger.warning("Turnstile verification unavailable: %s", str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "TURNSTILE_UNAVAILABLE",
+                "message": str(exc),
+                "preserve_input": True,
+            },
+        ) from exc
+    except TurnstileVerificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "preserve_input": True,
+            },
+        ) from exc
+
+    # Central Gemini quota & concurrency protection
+    quota_coordinator = GeminiQuotaCoordinator(settings, store)
+    try:
+        result = run_analysis_pipeline(
+            payload, settings, quota_coordinator=quota_coordinator
+        )
+        store.increment_metric(utc_date_str(), "accepted_analyses")
+        return result
+    except ConcurrencyLimitExceededError as exc:
+        return _rate_limit_response(
+            code="CONCURRENCY_LIMIT_EXCEEDED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
+    except GlobalQuotaExceededError as exc:
+        return _rate_limit_response(
+            code="GLOBAL_GEMINI_QUOTA_EXCEEDED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Distributed quota service is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
     except AIConfigurationError as exc:
         logger.warning("Gemini configuration missing or invalid: %s", str(exc))
         raise HTTPException(
@@ -72,6 +297,13 @@ def analyze_project_request(
                 "preserve_input": True,
             },
         ) from exc
+    except AIProviderQuotaError as exc:
+        logger.warning("Upstream Gemini provider quota hit.")
+        return _rate_limit_response(
+            code="PROVIDER_QUOTA_EXHAUSTED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
     except AIResponseValidationError as exc:
         logger.warning("Gemini response validation error: %s", str(exc))
         raise HTTPException(
@@ -95,12 +327,49 @@ def analyze_project_request(
 
 
 @router.post("/api/analyze/demo", response_model=AnalysisResponse)
-def analyze_illustrative_sample(payload: AnalysisRequest) -> AnalysisResponse:
+def analyze_illustrative_sample(
+    payload: AnalysisRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> AnalysisResponse | JSONResponse:
     """Explicitly labelled sample demonstration mode for built-in illustrative presets.
 
-    Never accepts arbitrary custom requests as fake AI results; custom inputs must go
-    through the live /api/analyze Gemini endpoint.
+    Does not call Gemini or consume Gemini quota. Protected by a separate lightweight rate limit.
     """
+    try:
+        store = get_quota_store(settings)
+        enforce_auxiliary_rate_limit(
+            request=request,
+            settings=settings,
+            store=store,
+            scope="demo_min",
+            limit_per_minute=settings.demo_analyses_per_minute,
+        )
+    except UntrustedClientIPHeaderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "UNTRUSTED_CLIENT_IP",
+                "message": "Unable to verify client connection address.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except ClientRateLimitExceededError as exc:
+        return _rate_limit_response(
+            code="DEMO_RATE_LIMIT_EXCEEDED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Rate-limit service is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
+
     preset = find_matching_sample_preset(payload.original_request)
     if preset is None:
         raise HTTPException(
@@ -117,6 +386,7 @@ def analyze_illustrative_sample(payload: AnalysisRequest) -> AnalysisResponse:
 
     extraction = SAMPLE_EXTRACTION_FIXTURES[preset.id]
     analysis_id = f"demo_{uuid.uuid4().hex[:10]}"
+    store.increment_metric(utc_date_str(), "demo_requests")
     log_analysis_event(
         logger,
         event="sample_demo_executed",
@@ -138,8 +408,47 @@ def analyze_illustrative_sample(payload: AnalysisRequest) -> AnalysisResponse:
 
 
 @router.post("/api/brief/rebuild", response_model=BriefRebuildResponse)
-def rebuild_project_brief(payload: BriefRebuildRequest) -> BriefRebuildResponse:
+def rebuild_project_brief(
+    payload: BriefRebuildRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> BriefRebuildResponse | JSONResponse:
     """Deterministically rebuild brief sections and checklist after human review or confirmed answers."""
+    try:
+        store = get_quota_store(settings)
+        enforce_auxiliary_rate_limit(
+            request=request,
+            settings=settings,
+            store=store,
+            scope="rebuild_min",
+            limit_per_minute=settings.brief_rebuilds_per_minute,
+        )
+        store.increment_metric(utc_date_str(), "brief_rebuild_requests")
+    except UntrustedClientIPHeaderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "UNTRUSTED_CLIENT_IP",
+                "message": "Unable to verify client connection address.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except ClientRateLimitExceededError as exc:
+        return _rate_limit_response(
+            code="REBUILD_RATE_LIMIT_EXCEEDED",
+            message=str(exc),
+            retry_after=exc.retry_after,
+        )
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Rate-limit service is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
+
     brief = build_deterministic_brief(
         project_type=payload.project_type,
         project_summary=payload.project_summary,
@@ -147,6 +456,7 @@ def rebuild_project_brief(payload: BriefRebuildRequest) -> BriefRebuildResponse:
         missing_decisions=payload.missing_decisions,
         clarification_questions=payload.clarification_questions,
         confirmed_client_answers=payload.confirmed_client_answers,
+        draft_acceptance_criteria_suggestions=payload.draft_acceptance_criteria_suggestions,
         optional_ai_suggestions=payload.optional_ai_suggestions,
     )
     checklist = build_deliverables_checklist(
@@ -155,9 +465,78 @@ def rebuild_project_brief(payload: BriefRebuildRequest) -> BriefRebuildResponse:
     counts = compute_counts(
         requirements=payload.requirements,
         missing_decisions=payload.missing_decisions,
+        contradictions_count=payload.contradictions_count,
     )
     return BriefRebuildResponse(
         counts=counts,
         generated_brief=brief,
         deliverables_checklist=checklist,
     )
+
+
+@router.get("/api/admin/usage")
+def get_admin_usage_metrics(
+    request: Request,
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Owner-only aggregated operational metrics endpoint protected by X-Admin-Token."""
+    if request.query_params:
+        # Reject query-parameter token attempts explicitly to prevent URL log leakage.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "QUERY_PARAMS_NOT_ALLOWED",
+                "message": "Admin authentication must use the X-Admin-Token header, not URL query parameters.",
+            },
+        )
+
+    admin_ok, admin_msg = validate_admin_configuration(settings)
+    if not admin_ok:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "ADMIN_USAGE_DISABLED",
+                "message": admin_msg,
+            },
+        )
+    expected = settings.admin_usage_token.strip()
+
+    provided = (x_admin_token or "").strip()
+    if not provided or not hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "code": "UNAUTHORIZED",
+                "message": "Valid X-Admin-Token header is required.",
+            },
+        )
+
+    try:
+        store = get_quota_store(settings)
+        day_str = utc_date_str()
+        metrics = store.get_metrics(day_str)
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Usage store is currently unavailable.",
+            },
+        ) from exc
+
+    return {
+        "utc_date": day_str,
+        "storage_backend": store.backend_name,
+        "configured_limits": {
+            "gemini_daily_call_limit": settings.gemini_daily_call_limit,
+            "gemini_calls_per_minute": settings.gemini_calls_per_minute,
+            "gemini_max_concurrent_calls": settings.gemini_max_concurrent_calls,
+            "gemini_max_output_tokens": settings.gemini_max_output_tokens,
+            "client_analyses_per_minute": settings.client_analyses_per_minute,
+            "client_analyses_per_day": settings.client_analyses_per_day,
+        },
+        "metrics": metrics,
+    }

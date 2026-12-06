@@ -163,11 +163,25 @@ class AnalysisCounts(BaseModel):
     potential_contradictions: int = 0
 
 
+class TokenUsageMetadata(BaseModel):
+    """Actual Gemini token usage reported by provider metadata, when available."""
+
+    model_used: Optional[str] = None
+    provider_calls_attempted: int = 0
+    provider_calls_succeeded: int = 0
+    usage_metadata_available: bool = False
+    prompt_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+
+
 class AnalysisRequest(BaseModel):
     """Incoming request payload for project-request analysis."""
 
     original_request: str
     optional_project_type: Optional[str] = None
+    turnstile_token: Optional[str] = Field(default=None, max_length=2048)
+    privacy_acknowledged: bool = False
 
     @field_validator("original_request")
     @classmethod
@@ -210,9 +224,12 @@ class AnalysisResponse(BaseModel):
     deliverables_checklist: List[DeliverableChecklistItem] = Field(default_factory=list)
     generated_brief: GeneratedBrief
     analysis_warnings: List[str] = Field(default_factory=list)
+    usage_metadata: Optional[TokenUsageMetadata] = None
     disclosure: str = (
-        "Submitted request text is processed via the Google Gemini API solely for "
-        "requirement scoping during this session. No server-side database stores your request."
+        "Your project request is processed using the Google Gemini API. When using "
+        "the Gemini Free Tier, submitted content may be used by Google to improve its "
+        "products. Do not submit confidential client information unless you have "
+        "permission to share it."
     )
 
 
@@ -226,7 +243,9 @@ class BriefRebuildRequest(BaseModel):
     missing_decisions: List[MissingDecision]
     clarification_questions: List[ClarificationQuestion]
     confirmed_client_answers: dict[str, str] = Field(default_factory=dict)
+    draft_acceptance_criteria_suggestions: List[str] = Field(default_factory=list)
     optional_ai_suggestions: List[str] = Field(default_factory=list)
+    contradictions_count: int = Field(default=0, ge=0)
 
 
 class BriefRebuildResponse(BaseModel):

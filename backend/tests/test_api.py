@@ -2,6 +2,7 @@
 
 import logging
 from fastapi.testclient import TestClient
+import pytest
 
 from app.core.config import Settings
 from app.intelligence.extraction import (
@@ -16,10 +17,20 @@ from app.intelligence.extraction import (
 from app.main import app
 from app.schemas.analysis import AnalysisRequest
 from app.services.analyzer import run_analysis_pipeline
+from app.services.quota_store import _DEV_IN_MEMORY_STORE
 from app.services.sample_data import SAMPLE_EXTRACTION_FIXTURES, SAMPLE_PRESETS
 
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def reset_dev_quota_store():
+    _DEV_IN_MEMORY_STORE._counters.clear()
+    _DEV_IN_MEMORY_STORE._leases.clear()
+    yield
+    _DEV_IN_MEMORY_STORE._counters.clear()
+    _DEV_IN_MEMORY_STORE._leases.clear()
 
 
 class StubExtractor:
@@ -144,9 +155,19 @@ def test_scenario_e_gemini_unavailable_and_invalid_model_response(monkeypatch):
         "app.intelligence.extraction.GeminiRequirementExtractor.extract",
         fake_missing_config,
     )
-    r_cfg = client.post(
+    r_unack = client.post(
         "/api/analyze",
         json={"original_request": "Build an app for tracking deliveries."},
+    )
+    assert r_unack.status_code == 400
+    assert r_unack.json()["detail"]["code"] == "PRIVACY_ACKNOWLEDGEMENT_REQUIRED"
+
+    r_cfg = client.post(
+        "/api/analyze",
+        json={
+            "original_request": "Build an app for tracking deliveries.",
+            "privacy_acknowledged": True,
+        },
     )
     assert r_cfg.status_code == 503
     assert r_cfg.json()["detail"]["preserve_input"] is True
@@ -160,7 +181,10 @@ def test_scenario_e_gemini_unavailable_and_invalid_model_response(monkeypatch):
     )
     r_err = client.post(
         "/api/analyze",
-        json={"original_request": "Build an app for tracking deliveries."},
+        json={
+            "original_request": "Build an app for tracking deliveries.",
+            "privacy_acknowledged": True,
+        },
     )
     assert r_err.status_code == 502
     assert r_err.json()["detail"]["code"] == "GEMINI_PROVIDER_ERROR"
@@ -175,7 +199,10 @@ def test_scenario_e_gemini_unavailable_and_invalid_model_response(monkeypatch):
     )
     r_bad = client.post(
         "/api/analyze",
-        json={"original_request": "Build an app for tracking deliveries."},
+        json={
+            "original_request": "Build an app for tracking deliveries.",
+            "privacy_acknowledged": True,
+        },
     )
     assert r_bad.status_code == 502
     assert r_bad.json()["detail"]["code"] == "INVALID_MODEL_RESPONSE"
@@ -215,13 +242,18 @@ def test_brief_rebuild_endpoint_reflects_confirmed_client_answer():
         "missing_decisions": demo["missing_decisions"],
         "clarification_questions": demo["clarification_questions"],
         "confirmed_client_answers": {first_q["id"]: "Use Stripe for card payments"},
+        "draft_acceptance_criteria_suggestions": demo["generated_brief"]["draft_acceptance_criteria_suggestions"],
         "optional_ai_suggestions": demo["generated_brief"]["optional_ai_suggestions"],
+        "contradictions_count": 2,
     }
     r_rebuild = client.post("/api/brief/rebuild", json=rebuild_payload)
     assert r_rebuild.status_code == 200
     rebuilt = r_rebuild.json()
+    assert rebuilt["counts"]["potential_contradictions"] == 2
     joined_confirmed = " ".join(rebuilt["generated_brief"]["confirmed_requirements"])
     assert "Use Stripe for card payments" in joined_confirmed
+    draft_lines = rebuilt["generated_brief"]["draft_acceptance_criteria_suggestions"]
+    assert all(not line.startswith("[Draft AI Suggestion — Requires Client Review] [Draft AI Suggestion") for line in draft_lines)
 
 
 def test_sensitive_request_text_is_not_logged(caplog):

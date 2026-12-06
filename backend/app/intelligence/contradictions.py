@@ -91,46 +91,46 @@ def _detect_page_count_conflict(
     if declared_count is None:
         return None
 
-    # Look for a clause enumerating pages/sections.
-    page_list_pattern = re.compile(
-        r"(?:required\s+pages?|pages?|sections?|include|including|with)\s*[:\-]?\s*([^\n.;]+)",
-        re.IGNORECASE,
+    # Look for an explicit page-list segment (e.g. "Required pages: A, B, and C"
+    # or "with A, B, C, and D pages" or "include separate A, B, and C pages").
+    explicit_list_patterns = (
+        re.compile(
+            r"(?:required\s+pages?|pages?|sections?)\s*:\s*([^\n.;]+)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:include(?:s|ing)?|with)\s+(?:separate\s+)?([^\n.;]+?)\s+pages?\b",
+            re.IGNORECASE,
+        ),
     )
     found_named_pages: List[str] = []
     list_quote: Optional[str] = None
 
-    for clause_match in page_list_pattern.finditer(original_request):
-        clause = clause_match.group(0)
-        body = clause_match.group(1)
-        # Skip the count phrase itself (e.g. "4-page portfolio website")
-        if PAGE_COUNT_RE.search(clause) and "," not in body:
-            continue
-
-        # First try parsing explicit comma/and-separated page names in lists like
-        # "Home, Selected Works, About, and Contact" or "Home, About, Services, Portfolio, Blog, Contact and Pricing pages"
-        cleaned_body = re.sub(r"\b(?:separate|pages?|sections?)\b", "", body, flags=re.IGNORECASE).strip()
-        raw_parts = [
-            p.strip(" :.-")
-            for p in re.split(r"\s*,\s*|\s+\band\b\s+", cleaned_body, flags=re.IGNORECASE)
-            if p.strip(" :.-")
-        ]
-        # Filter out long non-page narrative clauses (page names are short, 1-3 words)
-        if len(raw_parts) >= 2 and all(1 <= len(part.split()) <= 3 for part in raw_parts):
-            found_named_pages = raw_parts
-            list_quote = clause.strip()
+    for pat in explicit_list_patterns:
+        for clause_match in pat.finditer(original_request):
+            clause = clause_match.group(0).strip()
+            body = clause_match.group(1).strip()
+            # Trim trailing non-page tail if comma list continues after "pages"
+            body = re.split(r"\bpages?\b", body, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+            cleaned_body = re.sub(
+                r"\b(?:separate|pages?|sections?)\b", "", body, flags=re.IGNORECASE
+            ).strip()
+            raw_parts = [
+                p.strip(" :.-")
+                for p in re.split(
+                    r"\s*,\s*|\s+\band\b\s+", cleaned_body, flags=re.IGNORECASE
+                )
+                if p.strip(" :.-")
+            ]
+            if len(raw_parts) >= 2 and all(1 <= len(part.split()) <= 3 for part in raw_parts):
+                found_named_pages = raw_parts
+                list_quote = clause
+                break
+        if list_quote:
             break
 
-        names_in_clause = [
-            name
-            for name in COMMON_PAGE_NAMES
-            if re.search(rf"\b{re.escape(name)}\b", clause, re.IGNORECASE)
-        ]
-        if len(names_in_clause) >= 2 and len(names_in_clause) != declared_count:
-            found_named_pages = names_in_clause
-            list_quote = clause.strip()
-            break
-
-    # Fallback: scan full request for named pages if at least 2 found and mismatched.
+    # Fallback: scan full request for named pages ONLY when no explicit list was parsed
+    # and the known page-name count strictly exceeds the declared count.
     if not list_quote:
         all_names = [
             name
@@ -139,7 +139,6 @@ def _detect_page_count_conflict(
         ]
         if len(all_names) > declared_count:
             found_named_pages = all_names
-            # Find shortest sentence containing at least 2 of the named pages
             for sentence in re.split(r"(?<=[.!?])\s+|\n+", original_request):
                 s_names = [
                     name
@@ -197,11 +196,11 @@ def _detect_offline_vs_realtime_conflict(
 ) -> Optional[Contradiction]:
     """Detect tension between strictly offline operation and real-time cloud sync."""
     offline_re = re.compile(
-        r"\b(?:entirely|completely|100%|strictly|must work)\s+offline\b|\bno\s+internet\b",
+        r"\b(?:entirely|completely|100%|strictly|must work)\s+offline\b|\boffline[-\s]?only\b|\bno\s+internet\b|\bwithout\s+internet\b",
         re.IGNORECASE,
     )
     realtime_re = re.compile(
-        r"\b(?:real[-\s]?time\s+(?:cloud\s+)?sync(?:hronis(?:e|ation)|hroniz(?:e|ation))?|sync(?:hronis(?:e|ation)|hroniz(?:e|ation))\b[^.\n]{0,60}\breal[-\s]?time\b)",
+        r"\b(?:real[-\s]?time\s+(?:cloud\s+)?sync(?:hronis(?:e|ation)|hroniz(?:e|ation))?|live\s+cloud\s+sync|sync(?:hronis(?:e|ation)|hroniz(?:e|ation))\b[^.\n]{0,60}\breal[-\s]?time\b)",
         re.IGNORECASE,
     )
 
@@ -243,6 +242,70 @@ def _detect_offline_vs_realtime_conflict(
     )
 
 
+def _detect_static_vs_dynamic_conflict(
+    original_request: str, requirements: List[Requirement]
+) -> Optional[Contradiction]:
+    """Detect tension between explicit static/no-backend constraints and dynamic account/database features."""
+    static_re = re.compile(
+        r"\b(?:no\s+backend|without\s+(?:a\s+)?backend|purely\s+static|static[-\s]?only\s+(?:site|website))\b",
+        re.IGNORECASE,
+    )
+    dynamic_re = re.compile(
+        r"\b(?:user\s+accounts?|user\s+authentication|database\s+storage|real[-\s]?time\s+dashboard|admin\s+portal)\b",
+        re.IGNORECASE,
+    )
+    st_matches = list(static_re.finditer(original_request))
+    dyn_matches = list(dynamic_re.finditer(original_request))
+    if not st_matches or not dyn_matches:
+        return None
+
+    # Prefer matches that directly link to extracted requirements
+    st_quote = st_matches[0].group(0)
+    req_a: Optional[Requirement] = None
+    for m in st_matches:
+        cand_req = _find_requirement_for_quote(m.group(0), requirements)
+        if cand_req:
+            st_quote = m.group(0)
+            req_a = cand_req
+            break
+
+    dyn_quote = dyn_matches[0].group(0)
+    req_b: Optional[Requirement] = None
+    for m in dyn_matches:
+        cand_req = _find_requirement_for_quote(m.group(0), requirements)
+        if cand_req:
+            dyn_quote = m.group(0)
+            req_b = cand_req
+            break
+
+    req_ids = list(dict.fromkeys([r.id for r in (req_a, req_b) if r]))
+
+    return Contradiction(
+        id="CON-STATIC",
+        description=(
+            f"Potential architectural conflict between '{st_quote}' and dynamic feature '{dyn_quote}'."
+        ),
+        requirement_ids=req_ids,
+        supporting_evidence=[
+            ContradictionEvidence(
+                requirement_id=req_a.id if req_a else "REQ-STATIC",
+                quote=st_quote,
+                evidence_matches=find_exact_evidence_matches(original_request, st_quote),
+            ),
+            ContradictionEvidence(
+                requirement_id=req_b.id if req_b else "REQ-DYNAMIC",
+                quote=dyn_quote,
+                evidence_matches=find_exact_evidence_matches(original_request, dyn_quote),
+            ),
+        ],
+        suggested_resolution_question=(
+            f"You requested '{st_quote}', while also mentioning '{dyn_quote}'. "
+            "Should we include a backend/managed auth service, or drop the dynamic feature?"
+        ),
+        needs_human_review=True,
+    )
+
+
 def _detect_conflicting_dates(
     original_request: str, requirements: List[Requirement]
 ) -> Optional[Contradiction]:
@@ -254,6 +317,23 @@ def _detect_conflicting_dates(
     for req in deadline_reqs:
         for m in DATE_MENTION_RE.finditer(req.evidence_quote or ""):
             date_pairs.append((req.id, m.group(0)))
+
+    # Fallback scan for sentences with explicit launch/deadline/delivery keywords
+    if len({d.lower() for _, d in date_pairs}) < 2:
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", original_request):
+            if not re.search(
+                r"\b(?:deadline|launch|deliver(?:y|ed)?|due|complete|finish|ship)\b",
+                sentence,
+                re.IGNORECASE,
+            ):
+                continue
+            for m in DATE_MENTION_RE.finditer(sentence):
+                dt = m.group(0)
+                if not any(existing.lower() == dt.lower() for _, existing in date_pairs):
+                    matched_req = _find_requirement_for_quote(dt, requirements)
+                    date_pairs.append(
+                        (matched_req.id if matched_req else "REQ-DEADLINE", dt)
+                    )
 
     distinct_dates = list(dict.fromkeys(d.lower() for _, d in date_pairs))
     if len(distinct_dates) < 2:
@@ -306,6 +386,7 @@ def detect_contradictions(
     deterministic = [
         _detect_page_count_conflict(original_request, requirements),
         _detect_offline_vs_realtime_conflict(original_request, requirements),
+        _detect_static_vs_dynamic_conflict(original_request, requirements),
         _detect_conflicting_dates(original_request, requirements),
     ]
 

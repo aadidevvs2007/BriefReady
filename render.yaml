@@ -7,9 +7,53 @@ services:
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.15"
+      - key: APP_ENV
+        value: production
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
+      - key: GEMINI_DAILY_CALL_LIMIT
+        value: "10"
+      - key: GEMINI_CALLS_PER_MINUTE
+        value: "2"
+      - key: GEMINI_MAX_CONCURRENT_CALLS
+        value: "1"
+      - key: GEMINI_MAX_OUTPUT_TOKENS
+        value: "4096"
+      - key: GEMINI_MAX_RETRIES
+        value: "0"
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "45.0"
+      - key: CLIENT_ANALYSES_PER_MINUTE
+        value: "3"
+      - key: CLIENT_ANALYSES_PER_DAY
+        value: "10"
+      - key: MAX_REQUEST_CHARS
+        value: "12000"
+      - key: MAX_REQUEST_BODY_BYTES
+        value: "65536"
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: RATE_LIMIT_HMAC_SECRET
+        sync: false
+      - key: TURNSTILE_ENABLED
+        value: "true"
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: TURNSTILE_ALLOWED_HOSTNAMES
+        sync: false
+      - key: TURNSTILE_EXPECTED_ACTION
+        value: briefready_analyze
+      - key: ADMIN_USAGE_TOKEN
+        sync: false
       - key: FRONTEND_ORIGIN
         sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: TRUST_PROXY_HEADERS
+        value: "true"

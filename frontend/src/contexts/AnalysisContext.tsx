@@ -45,6 +45,11 @@ interface AnalysisContextValue {
   samples: SampleRequestPreset[];
   backendHealth: BackendHealth | null;
   refreshHealth: () => Promise<void>;
+  privacyAcknowledged: boolean;
+  setPrivacyAcknowledged: (acknowledged: boolean) => void;
+  turnstileToken: string | null;
+  setTurnstileToken: (token: string | null) => void;
+  turnstileResetSignal: number;
   analysis: AnalysisResponse | null;
   isAnalyzing: boolean;
   errorMessage: string | null;
@@ -120,6 +125,9 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(
     null
   );
+  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -192,6 +200,14 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
 
+    if (!privacyAcknowledged) {
+      setErrorMessage(
+        "Please acknowledge the Google Gemini API disclosure before submitting a live request."
+      );
+      setErrorCode("PRIVACY_ACKNOWLEDGEMENT_REQUIRED");
+      return false;
+    }
+
     setIsAnalyzing(true);
     setErrorMessage(null);
     setErrorCode(null);
@@ -199,12 +215,18 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       const result = await analyzeProjectRequest({
         original_request: originalRequest,
         optional_project_type: optionalProjectType || null,
+        turnstile_token: turnstileToken,
+        privacy_acknowledged: privacyAcknowledged,
       });
       applyNewAnalysis(result);
       return true;
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMessage(err.message);
+        const retryHint =
+          err.status === 429 && err.retryAfter
+            ? ` Please wait approximately ${err.retryAfter} second(s) before retrying.`
+            : "";
+        setErrorMessage(`${err.message}${retryHint}`);
         setErrorCode(err.code);
       } else {
         setErrorMessage(
@@ -215,11 +237,16 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       return false;
     } finally {
       setIsAnalyzing(false);
+      // Turnstile tokens are single-use; clear and reset widget after each live attempt.
+      setTurnstileToken(null);
+      setTurnstileResetSignal((c) => c + 1);
     }
   }, [
     applyNewAnalysis,
     optionalProjectType,
     originalRequest,
+    privacyAcknowledged,
+    turnstileToken,
     validateBeforeSubmit,
   ]);
 
@@ -238,6 +265,7 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       const result = await analyzeSampleDemo({
         original_request: originalRequest,
         optional_project_type: optionalProjectType || null,
+        privacy_acknowledged: false,
       });
       applyNewAnalysis(result);
       return true;
@@ -309,8 +337,11 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
           missing_decisions: updatedAnalysis.missing_decisions,
           clarification_questions: updatedAnalysis.clarification_questions,
           confirmed_client_answers: confirmedAnswers,
+          draft_acceptance_criteria_suggestions:
+            updatedAnalysis.generated_brief.draft_acceptance_criteria_suggestions,
           optional_ai_suggestions:
             updatedAnalysis.generated_brief.optional_ai_suggestions,
+          contradictions_count: updatedAnalysis.contradictions.length,
         });
         setAnalysis((prev) =>
           prev
@@ -456,10 +487,14 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   const addChecklistItem = useCallback((title: string) => {
     const trimmed = title.trim();
     if (!trimmed) return;
+    const uniqueSuffix =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().slice(0, 8)
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setChecklist((prev) => [
       ...prev,
       {
-        id: `DEL-CUSTOM-${Date.now()}`,
+        id: `DEL-CUSTOM-${uniqueSuffix}`,
         title: trimmed,
         confirmed: true,
         status_label: "User-added",
@@ -482,6 +517,11 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       samples,
       backendHealth,
       refreshHealth,
+      privacyAcknowledged,
+      setPrivacyAcknowledged,
+      turnstileToken,
+      setTurnstileToken,
+      turnstileResetSignal,
       analysis,
       isAnalyzing,
       errorMessage,
@@ -516,6 +556,11 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       samples,
       backendHealth,
       refreshHealth,
+      privacyAcknowledged,
+      setPrivacyAcknowledged,
+      turnstileToken,
+      setTurnstileToken,
+      turnstileResetSignal,
       analysis,
       isAnalyzing,
       errorMessage,

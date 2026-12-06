@@ -32,6 +32,8 @@ build/
 coverage/
 playwright-report/
 test-results/
+next-env.d.ts
+*.tsbuildinfo
 .eslintcache
 npm-debug.log*
 yarn-debug.log*

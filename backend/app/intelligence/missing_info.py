@@ -121,7 +121,7 @@ DOMAIN_CHECKLISTS: Dict[ProjectDomain, List[ChecklistCriterion]] = {
             reason="No specific payment processor (e.g., Stripe, Razorpay, PayPal) has been selected.",
             priority_reason="Payment provider choice dictates checkout architecture, fees, compliance, and regional availability.",
             suggested_question="Which payment gateway provider(s) should be integrated (e.g., Stripe, PayPal, Razorpay)?",
-            keywords=("stripe", "paypal", "razorpay", "square", "adyen", "braintree", "payment gateway", "payment integration"),
+            keywords=("stripe", "paypal", "razorpay", "square", "adyen", "braintree", "paystack", "mollie", "klarna"),
             treat_unclear_as_covered=False,
         ),
         ChecklistCriterion(
@@ -291,7 +291,7 @@ DOMAIN_CHECKLISTS: Dict[ProjectDomain, List[ChecklistCriterion]] = {
             reason="Distinct user roles (e.g., admin, manager, member, viewer) and permissions are undefined.",
             priority_reason="Role boundaries dictate UI views, authorization checks, and data isolation.",
             suggested_question="What user roles will exist in the platform, and what permissions should each role have?",
-            keywords=("role", "roles", "admin", "permission", "rbac", "tenant", "member"),
+            keywords=("role", "roles", "permission", "permissions", "rbac", "access control", "user types"),
         ),
         ChecklistCriterion(
             key="main_workflows",
@@ -503,7 +503,7 @@ def detect_missing_decisions(
         }:
             has_commerce_intent = bool(
                 re.search(
-                    r"\b(?:e-?commerce|store|shop|checkout|payment|buy|cart|sell|order)\b",
+                    r"\b(?:e-?commerce|store|bookstore|marketplace|shop|checkout|payment|payments|buy|cart|sell|order|shipping|stripe|paypal|razorpay)\b",
                     request_lower,
                 )
             )
