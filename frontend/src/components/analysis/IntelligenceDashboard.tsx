@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -44,18 +44,26 @@ function statusBadge(status: ClassificationStatus) {
 function RequirementCard({
   req,
   isActive,
+  isFocused,
+  isBackendReady,
   onSelect,
   onManualReview,
 }: {
   req: Requirement;
   isActive: boolean;
+  isFocused?: boolean;
+  isBackendReady: boolean;
   onSelect: () => void;
   onManualReview: (next: ClassificationStatus) => void;
 }) {
   return (
     <Card
+      id={`req-card-${req.id}`}
+      data-testid={`req-card-${req.id}`}
       className={`transition-colors ${
-        isActive ? "border-indigo-500 ring-1 ring-indigo-500" : "hover:border-slate-300"
+        isActive || isFocused
+          ? "border-indigo-500 ring-2 ring-indigo-200"
+          : "hover:border-slate-300"
       }`}
     >
       <CardContent className="space-y-3 pt-5">
@@ -143,11 +151,13 @@ function RequirementCard({
               type="button"
               size="sm"
               variant={req.status === "CONFIRMED" ? "default" : "outline"}
-              disabled={!req.evidence_verified && req.status !== "CONFIRMED"}
+              disabled={!isBackendReady || (!req.evidence_verified && req.status !== "CONFIRMED")}
               title={
-                !req.evidence_verified
-                  ? "Unverified quotations cannot be marked Confirmed without verified evidence"
-                  : "Mark requirement Confirmed"
+                !isBackendReady
+                  ? "Demo server is still connecting"
+                  : !req.evidence_verified
+                    ? "Unverified quotations cannot be marked Confirmed without verified evidence"
+                    : "Mark requirement Confirmed"
               }
               onClick={() => onManualReview("CONFIRMED")}
             >
@@ -157,6 +167,7 @@ function RequirementCard({
               type="button"
               size="sm"
               variant={req.status === "UNCLEAR" ? "secondary" : "outline"}
+              disabled={!isBackendReady}
               onClick={() => onManualReview("UNCLEAR")}
             >
               Mark Unclear
@@ -175,11 +186,58 @@ export function IntelligenceDashboard() {
     setActiveEvidence,
     selectRequirementEvidence,
     reviewRequirementClassification,
+    decisionLedger,
+    readinessAssessment,
+    setSelectedDecisionId,
+    focusedRequirementId,
+    setFocusedRequirementId,
+    connectionState,
   } = useAnalysis();
+  const isBackendReady = connectionState === "ready";
   const [activeTab, setActiveTab] = useState<DashboardTab>("overview");
   const [statusFilter, setStatusFilter] = useState<
     "ALL" | "CONFIRMED" | "UNCLEAR"
   >("ALL");
+
+  const lastConsumedFocusRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get("tab");
+      const reqParam = params.get("req");
+      if (tabParam === "requirements" || reqParam) {
+        setActiveTab("requirements");
+        setStatusFilter("ALL");
+      }
+      if (reqParam) {
+        setFocusedRequirementId(reqParam);
+      }
+    }
+  }, [setFocusedRequirementId]);
+
+  useEffect(() => {
+    if (!focusedRequirementId) {
+      lastConsumedFocusRef.current = null;
+      return;
+    }
+    if (!analysis || lastConsumedFocusRef.current === focusedRequirementId) {
+      return;
+    }
+    lastConsumedFocusRef.current = focusedRequirementId;
+    setActiveTab("requirements");
+    setStatusFilter("ALL");
+    const targetReq = analysis.requirements.find(
+      (r) => r.id === focusedRequirementId
+    );
+    if (targetReq) {
+      selectRequirementEvidence(targetReq);
+    }
+    if (typeof document !== "undefined") {
+      const el = document.getElementById(`req-card-${focusedRequirementId}`);
+      el?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    }
+  }, [focusedRequirementId, analysis, selectRequirementEvidence]);
 
   const clickablePhrases = useMemo(() => {
     if (!analysis) return [];
@@ -244,6 +302,19 @@ export function IntelligenceDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href="/decisions">
+            <Button variant="outline" size="sm">
+              Decision Ledger ({decisionLedger.length})
+            </Button>
+          </Link>
+          <Link href="/readiness">
+            <Button variant="outline" size="sm">
+              Readiness:{" "}
+              {readinessAssessment
+                ? `${readinessAssessment.overall_score}/100`
+                : "—"}
+            </Button>
+          </Link>
           <Link href="/clarifications">
             <Button variant="outline" size="sm">
               Clarification Questions ({analysis.clarification_questions.length})
@@ -366,7 +437,10 @@ export function IntelligenceDashboard() {
                   role="tab"
                   aria-selected={active}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setFocusedRequirementId(null);
+                    setActiveTab(tab.id);
+                  }}
                   className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
                     active
                       ? "bg-white text-indigo-700 shadow-sm"
@@ -502,6 +576,8 @@ export function IntelligenceDashboard() {
                     key={req.id}
                     req={req}
                     isActive={activeEvidence?.id === req.id}
+                    isFocused={focusedRequirementId === req.id}
+                    isBackendReady={isBackendReady}
                     onSelect={() => selectRequirementEvidence(req)}
                     onManualReview={(next) =>
                       reviewRequirementClassification(req.id, next)
@@ -582,6 +658,8 @@ export function IntelligenceDashboard() {
               missingDecisions={analysis.missing_decisions}
               dependencies={analysis.dependencies}
               unclearCount={analysis.counts.unclear_requirements}
+              decisionLedger={decisionLedger}
+              onSelectLedgerDecision={setSelectedDecisionId}
             />
           )}
 

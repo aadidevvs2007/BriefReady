@@ -1,39 +1,32 @@
-# AI Usage, Data Provenance & External Services Disclosure
+# AI Usage & Transparency Policy
 
-This document describes how artificial intelligence, external APIs, and development assistants are used in **BriefReady**.
-
----
-
-## 1. Google Gemini API Role & Free-Tier Privacy Disclosure
-
-BriefReady uses the **Google Gemini API** exclusively on the backend (`backend/app/intelligence/extraction.py`) via the official `google-genai` Python SDK.
-
-- **Free-Tier Data Handling Disclosure:** The owner uses Google's Gemini API Free Tier. Under Google's published pricing/terms for the Gemini Free Tier, submitted content may be used by Google to improve its products. BriefReady displays a clear notice and requires explicit user acknowledgement (`privacy_acknowledged: true`) before sending any live request to Gemini:
-  > *"Your project request will be processed using the Google Gemini API. When using the Gemini Free Tier, submitted content may be used by Google to improve its products. Do not submit confidential client information unless you have permission to share it."*
-- **Upgrading to Paid Tier:** If the owner later switches to a paid Gemini API billing tier with different data-retention/training terms, the disclosure text and this document must be updated explicitly to reflect the active tier's terms.
-- **Scoped Role & Bounds:** Gemini performs a single structured JSON extraction call (`gemini-3.5-flash-lite` recommended in production) configured with `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0` (`180,000` ms client timeout and `X-Server-Timeout: 180`), `GEMINI_MAX_OUTPUT_TOKENS` (`4096` default), `temperature=0.1` (preserved in config even if a selected model ignores custom temperature), `tools=None` (no Search or Maps grounding), and SDK auto-retries disabled (`attempts=1`). Python validates structured output via Pydantic, verifies every verbatim quotation, and assembles the brief deterministically.
-- **Model Selection:** Read from `GEMINI_MODEL` in `backend/.env` and validated against supported Gemini models in `backend/app/core/config.py`.
+BriefReady treats generative AI strictly as a **bounded extraction and drafting tool** layered beneath deterministic verification and explicit human confirmation guardrails.
 
 ---
 
-## 2. Development Assistance & Human Review
+## 1. Where Google Gemini Is Used
 
-- **Development Assistant:** Google **Antigravity** was used as an AI coding and documentation assistant during implementation, security hardening, test authoring, and documentation.
-- **Team Responsibility:** **Aadidev VS** and **Varshini RV** review, audit, and test all code, security controls, and documentation before acceptance or publication.
-
----
-
-## 3. Input Data & Synthetic Test Data
-
-- **Primary Runtime Input:** User-submitted requests pasted into `/workspace`. Requests are processed in memory for the active session, never saved to a server database, and excluded from logs (`backend/app/core/logging.py`).
-- **Synthetic Sample Data:** Three illustrative sample presets (`backend/app/services/sample_data.py`) and 32 labelled synthetic evaluation scenarios (`test-data/sample_requests.json`) were created solely for testing and demonstration.
-- **No External Datasets:** No external user-research or proprietary client datasets were used.
+- **Model Configuration (Active Production — Oregon `briefready-api-oregon`):**
+  - Model: `gemini-3.5-flash-lite`
+  - SDK Client (`backend/app/intelligence/extraction.py`): `google-genai` structured JSON output, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`, `GEMINI_MAX_RETRIES=0` (single attempt), `max_output_tokens=4096`, `temperature=0.1`
+- **Invocation Boundary:**
+  - Google Gemini is called **only** during `POST /api/analyze` (initial live project request extraction).
+  - Extracted items from Gemini feed initial requirement candidates, project summary/type, optional AI suggestions, and draft acceptance criteria suggestions.
 
 ---
 
-## 4. External Services & Core Libraries
+## 2. Where AI Is *Not* Used (100% Deterministic Subsystems)
 
-- **AI Provider:** Google Gemini API (`google-genai` SDK) — active only on `/api/analyze` when `GEMINI_API_KEY` and `GEMINI_MODEL` are configured.
-- **Distributed Quota & Rate Limiting:** Upstash Redis (`upstash-redis`, `upstash-ratelimit`) in production; explicit in-memory development store in local dev/tests.
-- **Bot Protection:** Cloudflare Turnstile (`challenges.cloudflare.com/turnstile/v0/siteverify`).
-- **Hosting Topology:** Vercel (`https://brief-ready-indol.vercel.app`, configured in `frontend/vercel.json`), active Render Free Web Service in Oregon (`briefready-api-oregon` at `https://briefready-j8gb.onrender.com`, configured via Render Dashboard), and retained original legacy Singapore Render service (`briefready-api` at `https://briefready-api-n3c9.onrender.com`, described by `render.yaml`).
+- **Sample Demo Analysis (`POST /api/analyze/demo`):** Replays deterministic sample fixtures without invoking Gemini or consuming Gemini quota.
+- **Evidence Verification & Intelligence:** Substring offsets, vague language detection, contradiction pairing, dependency mapping, and missing domain decisions run deterministically in Python (`backend/app/intelligence/`).
+- **Decision Ledger (`/decisions`) & Clarifications (`/clarifications`):** Client status transitions across `Unresolved`, `Question Prepared`, `Awaiting Client`, `Confirmed`, `Rejected`, and `Deferred` are driven strictly by deterministic client/schema rules and human input—no AI guesses client confirmations. Initial prompt suggestions inside the ledger originate solely from the single initial `/api/analyze` pass (or sample fixture).
+- **Scope Risk & Readiness Meter (`/readiness`):** Weighted scoring (`35%` Scope Clarity, `30%` Decision Completeness, `20%` Dependency Resolution, `15%` Delivery Definition), blocker caps, `Insufficiently Assessed` guards, and `ROUND_HALF_UP` `.5` rounding run deterministically in Python (`readiness.py`) and TypeScript (`readiness.ts`) with **zero AI calls**. Readiness scores reflect **scope completeness and decision closure**, not project success probability.
+- **Brief Rebuild & Merge (`POST /api/brief/rebuild`, `briefMerge.ts`):** Deterministically reconstructs brief sections and checklists from confirmed requirements, client confirmation answers, and ledger states with **zero Gemini calls**, while preserving manual user edits and checklist state locally.
+
+---
+
+## 3. Data Handling & Storage Boundaries
+
+- Submitted project requests processed by Gemini Free Tier may be subject to Google's standard Free Tier terms; users must acknowledge the pre-submission privacy disclosure before running `/api/analyze`.
+- BriefReady does **not** log raw project prompts on the backend and does **not** persist submitted prompts or briefs in a server-side project database.
+- Active workspace sessions, Decision Ledger states, manual brief edits, and deliverable checklists are saved **locally in the user's browser (`localStorage`, up to `12` recent projects)**—never synced across devices or shared with other users.

@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { BackendConnectionStatus } from "@/components/status/BackendConnectionStatus";
 
 export function LandingView() {
   return (
@@ -44,6 +45,10 @@ export function LandingView() {
               <ArrowRight className="h-4 w-4" />
             </Button>
           </Link>
+        </div>
+
+        <div className="mx-auto mt-6 max-w-2xl">
+          <BackendConnectionStatus />
         </div>
       </section>
 

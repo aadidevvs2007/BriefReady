@@ -6,29 +6,61 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
   analyzeProjectRequest,
   analyzeSampleDemo,
   ApiError,
-  checkBackendHealth,
   fetchSamplePresets,
   rebuildBrief,
 } from "@/lib/api";
+import { useBackendWakeup } from "@/hooks/useBackendWakeup";
 import { ILLUSTRATIVE_SAMPLES } from "@/lib/samples";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
+import {
+  applyDecisionEntryUpdate,
+  buildInitialDecisionLedger,
+  createManualDecisionEntry,
+  isDecisionClosed,
+  toDecisionResolutionPayloads,
+  type DecisionEntryPatch,
+} from "@/lib/decisionLedger";
+import { computeReadinessAssessment } from "@/lib/readiness";
+import {
+  buildLocalFallbackRebuiltBrief,
+  getChecklistDeletionKey,
+  mergeBriefPreservingEdits,
+  mergeChecklistPreservingState,
+} from "@/lib/briefMerge";
+import {
+  getActiveProjectId,
+  loadPersistedProject,
+  loadProjectIndex,
+  savePersistedProject,
+  setActiveProjectId,
+} from "@/lib/persistence";
 import type {
   AnalysisCounts,
   AnalysisResponse,
+  BackendConnectionState,
   BackendHealth,
+  BackendReadiness,
+  BriefMergeConflict,
   ClarificationResponseState,
   ClassificationStatus,
+  DecisionLedgerEntry,
   DeliverableChecklistItem,
+  EditableBriefFieldsMap,
   EvidenceMatch,
   GeneratedBrief,
+  PersistedProjectSummary,
+  ReadinessAssessment,
   Requirement,
+  RiskSeverity,
   SampleRequestPreset,
+  ScopeRiskItem,
 } from "@/types/analysis";
 
 export interface ActiveEvidenceSelection {
@@ -44,6 +76,10 @@ interface AnalysisContextValue {
   setOptionalProjectType: (value: string) => void;
   samples: SampleRequestPreset[];
   backendHealth: BackendHealth | null;
+  backendReadiness: BackendReadiness | null;
+  connectionState: BackendConnectionState;
+  statusDetail: string | null;
+  retryConnection: () => void;
   refreshHealth: () => Promise<void>;
   privacyAcknowledged: boolean;
   setPrivacyAcknowledged: (acknowledged: boolean) => void;
@@ -80,6 +116,34 @@ interface AnalysisContextValue {
   toggleChecklistItem: (itemId: string) => void;
   addChecklistItem: (title: string) => void;
   removeChecklistItem: (itemId: string) => void;
+  decisionLedger: DecisionLedgerEntry[];
+  readinessAssessment: ReadinessAssessment | null;
+  selectedDecisionId: string | null;
+  setSelectedDecisionId: (decisionId: string | null) => void;
+  updateDecisionEntry: (
+    decisionId: string,
+    patch: DecisionEntryPatch
+  ) => Promise<{ ok: boolean; error: string | null }>;
+  addDecisionEntry: (params: {
+    title: string;
+    category: string;
+    impact: RiskSeverity;
+    whyItMatters: string;
+    clarificationQuestion?: string;
+    owner?: string;
+  }) => DecisionLedgerEntry | null;
+  projectIndex: PersistedProjectSummary[];
+  switchPersistedProject: (projectId: string) => boolean;
+  editedBriefFields: EditableBriefFieldsMap;
+  briefMergeConflicts: BriefMergeConflict[];
+  resolveBriefConflict: (
+    conflictId: string,
+    strategy: "merge" | "keep_user"
+  ) => void;
+  focusedRequirementId: string | null;
+  setFocusedRequirementId: (reqId: string | null) => void;
+  focusRequirementInDashboard: (reqId: string) => void;
+  createDecisionFromRisk: (risk: ScopeRiskItem) => DecisionLedgerEntry | null;
 }
 
 const AnalysisContext = createContext<AnalysisContextValue | undefined>(
@@ -105,15 +169,32 @@ function buildInitialClarificationState(
 
 function localComputeCounts(
   requirements: Requirement[],
-  analysis: AnalysisResponse
+  analysis: AnalysisResponse,
+  ledger: DecisionLedgerEntry[] = []
 ): AnalysisCounts {
+  const resolvedMissingIds = new Set(
+    ledger
+      .filter((d) => d.linkedMissingDecisionId && isDecisionClosed(d.status))
+      .map((d) => d.linkedMissingDecisionId as string)
+  );
+  const resolvedContradictionIds = new Set(
+    ledger
+      .filter((d) => d.linkedContradictionId && isDecisionClosed(d.status))
+      .map((d) => d.linkedContradictionId as string)
+  );
+
   return {
     confirmed_requirements: requirements.filter((r) => r.status === "CONFIRMED")
       .length,
     unclear_requirements: requirements.filter((r) => r.status === "UNCLEAR")
       .length,
-    missing_decisions: analysis.missing_decisions.length,
-    potential_contradictions: analysis.contradictions.length,
+    missing_decisions: analysis.missing_decisions.filter(
+      (m) => !resolvedMissingIds.has(m.id)
+    ).length,
+    potential_contradictions: Math.max(
+      0,
+      analysis.contradictions.length - resolvedContradictionIds.size
+    ),
   };
 }
 
@@ -122,9 +203,30 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   const [optionalProjectType, setOptionalProjectType] = useState("");
   const [samples, setSamples] =
     useState<SampleRequestPreset[]>(ILLUSTRATIVE_SAMPLES);
-  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(
-    null
-  );
+  const samplesFetchedRef = useRef(false);
+
+  const loadSamplesOnce = useCallback(() => {
+    if (samplesFetchedRef.current) return;
+    samplesFetchedRef.current = true;
+    fetchSamplePresets()
+      .then((presets) => {
+        if (presets.length > 0) setSamples(presets);
+      })
+      .catch(() => {
+        samplesFetchedRef.current = false;
+      });
+  }, []);
+
+  const {
+    connectionState,
+    backendHealth,
+    backendReadiness,
+    statusDetail,
+    retryConnection,
+    refreshHealthNow: refreshHealth,
+  } = useBackendWakeup({
+    onHealthReady: loadSamplesOnce,
+  });
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
@@ -141,32 +243,124 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     null
   );
   const [checklist, setChecklist] = useState<DeliverableChecklistItem[]>([]);
+  const [decisionLedger, setDecisionLedger] = useState<DecisionLedgerEntry[]>(
+    []
+  );
+  const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(
+    null
+  );
+  const [projectIndex, setProjectIndex] = useState<PersistedProjectSummary[]>(
+    []
+  );
+  const [editedBriefFields, setEditedBriefFields] =
+    useState<EditableBriefFieldsMap>({});
+  const [removedChecklistIds, setRemovedChecklistIds] = useState<string[]>([]);
+  const [briefMergeConflicts, setBriefMergeConflicts] = useState<
+    BriefMergeConflict[]
+  >([]);
+  const [focusedRequirementId, setFocusedRequirementId] = useState<
+    string | null
+  >(null);
+  const [storageReady, setStorageReady] = useState(false);
 
-  const refreshHealth = useCallback(async () => {
-    try {
-      const health = await checkBackendHealth();
-      setBackendHealth(health);
-    } catch {
-      setBackendHealth(null);
+  useEffect(() => {
+    // Hydrate persisted active project state on client mount
+    const activeId = getActiveProjectId();
+    const index = loadProjectIndex();
+    setProjectIndex(index);
+    if (activeId) {
+      const saved = loadPersistedProject(activeId);
+      if (saved) {
+        setAnalysis(saved.analysis);
+        setEditableBrief(saved.editableBrief ?? saved.analysis.generated_brief);
+        setChecklist(
+          saved.checklist.length > 0
+            ? saved.checklist
+            : saved.analysis.deliverables_checklist
+        );
+        setClarificationResponses(saved.clarificationResponses);
+        setDecisionLedger(
+          saved.decisionLedger.length > 0
+            ? saved.decisionLedger
+            : buildInitialDecisionLedger(
+                saved.analysis,
+                saved.clarificationResponses
+              )
+        );
+        setEditedBriefFields(saved.editedBriefFields ?? {});
+        setRemovedChecklistIds(saved.removedChecklistIds ?? []);
+        setBriefMergeConflicts(saved.briefMergeConflicts ?? []);
+        const firstWithEvidence = saved.analysis.requirements.find(
+          (r) => r.evidence_verified && r.evidence_matches.length > 0
+        );
+        setActiveEvidence(
+          firstWithEvidence
+            ? {
+                id: firstWithEvidence.id,
+                label: `${firstWithEvidence.id}: ${firstWithEvidence.title}`,
+                matches: firstWithEvidence.evidence_matches,
+              }
+            : null
+        );
+      }
     }
+    setStorageReady(true);
   }, []);
 
   useEffect(() => {
-    void refreshHealth();
-    fetchSamplePresets()
-      .then((presets) => {
-        if (presets.length > 0) setSamples(presets);
-      })
-      .catch(() => {
-        // Keep local illustrative fallback presets if backend is offline on initial render.
-      });
-  }, [refreshHealth]);
+    if (!storageReady || !analysis) return;
+    savePersistedProject({
+      version: 1,
+      analysis,
+      clarificationResponses,
+      decisionLedger,
+      editableBrief,
+      checklist,
+      editedBriefFields,
+      removedChecklistIds,
+      briefMergeConflicts,
+      updatedAt: new Date().toISOString(),
+    });
+    setProjectIndex(loadProjectIndex());
+  }, [
+    storageReady,
+    analysis,
+    clarificationResponses,
+    decisionLedger,
+    editableBrief,
+    checklist,
+    editedBriefFields,
+    removedChecklistIds,
+    briefMergeConflicts,
+  ]);
+
+  const readinessAssessment = useMemo<ReadinessAssessment | null>(() => {
+    if (!analysis) return null;
+    return computeReadinessAssessment({
+      analysis,
+      decisions: decisionLedger,
+      checklist,
+      brief: editableBrief ?? analysis.generated_brief,
+    });
+  }, [analysis, decisionLedger, checklist, editableBrief]);
 
   const applyNewAnalysis = useCallback((result: AnalysisResponse) => {
+    const initialClarifications = buildInitialClarificationState(result);
+    const initialLedger = buildInitialDecisionLedger(
+      result,
+      initialClarifications
+    );
     setAnalysis(result);
     setEditableBrief(result.generated_brief);
     setChecklist(result.deliverables_checklist);
-    setClarificationResponses(buildInitialClarificationState(result));
+    setClarificationResponses(initialClarifications);
+    setDecisionLedger(initialLedger);
+    setSelectedDecisionId(initialLedger[0]?.id ?? null);
+    setEditedBriefFields({});
+    setRemovedChecklistIds([]);
+    setBriefMergeConflicts([]);
+    setFocusedRequirementId(null);
+    setActiveProjectId(result.analysis_id);
 
     const firstWithEvidence = result.requirements.find(
       (r) => r.evidence_verified && r.evidence_matches.length > 0
@@ -193,6 +387,16 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   }, [originalRequest]);
 
   const runLiveAnalysis = useCallback(async (): Promise<boolean> => {
+    if (connectionState !== "ready") {
+      setErrorMessage(
+        connectionState === "error"
+          ? "Unable to reach the demo server right now. Click Retry above before running analysis."
+          : "Demo server is still connecting. Analysis will unlock automatically once connected."
+      );
+      setErrorCode("BACKEND_NOT_READY");
+      return false;
+    }
+
     const validationErr = validateBeforeSubmit();
     if (validationErr) {
       setErrorMessage(validationErr);
@@ -243,6 +447,7 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     }
   }, [
     applyNewAnalysis,
+    connectionState,
     optionalProjectType,
     originalRequest,
     privacyAcknowledged,
@@ -251,6 +456,16 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const runSampleDemoAnalysis = useCallback(async (): Promise<boolean> => {
+    if (connectionState !== "ready") {
+      setErrorMessage(
+        connectionState === "error"
+          ? "Unable to reach the demo server right now. Click Retry above before running the sample demo."
+          : "Demo server is still connecting. Sample demo actions will unlock automatically once connected."
+      );
+      setErrorCode("BACKEND_NOT_READY");
+      return false;
+    }
+
     const validationErr = validateBeforeSubmit();
     if (validationErr) {
       setErrorMessage(validationErr);
@@ -285,6 +500,7 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     }
   }, [
     applyNewAnalysis,
+    connectionState,
     optionalProjectType,
     originalRequest,
     validateBeforeSubmit,
@@ -319,7 +535,8 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
   const syncRebuiltBrief = useCallback(
     async (
       updatedAnalysis: AnalysisResponse,
-      responsesMap: Record<string, ClarificationResponseState>
+      responsesMap: Record<string, ClarificationResponseState>,
+      ledgerSnapshot: DecisionLedgerEntry[] = decisionLedger
     ) => {
       const confirmedAnswers: Record<string, string> = {};
       for (const [qid, st] of Object.entries(responsesMap)) {
@@ -328,41 +545,88 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      try {
-        const rebuilt = await rebuildBrief({
-          original_request: updatedAnalysis.original_request,
-          project_type: updatedAnalysis.project_type,
-          project_summary: updatedAnalysis.project_summary,
-          requirements: updatedAnalysis.requirements,
-          missing_decisions: updatedAnalysis.missing_decisions,
-          clarification_questions: updatedAnalysis.clarification_questions,
-          confirmed_client_answers: confirmedAnswers,
-          draft_acceptance_criteria_suggestions:
-            updatedAnalysis.generated_brief.draft_acceptance_criteria_suggestions,
-          optional_ai_suggestions:
-            updatedAnalysis.generated_brief.optional_ai_suggestions,
-          contradictions_count: updatedAnalysis.contradictions.length,
-        });
-        setAnalysis((prev) =>
-          prev
-            ? {
-                ...prev,
-                counts: {
-                  ...rebuilt.counts,
-                  potential_contradictions: prev.contradictions.length,
-                },
-                generated_brief: rebuilt.generated_brief,
-                deliverables_checklist: rebuilt.deliverables_checklist,
-              }
-            : prev
+      const confirmedDecisionsPayload =
+        toDecisionResolutionPayloads(ledgerSnapshot);
+
+      let targetBrief: GeneratedBrief;
+      let targetChecklist: DeliverableChecklistItem[];
+
+      if (connectionState !== "ready") {
+        // Never fire POST /api/brief/rebuild while backend is not ready; preserve local state cleanly.
+        const fallback = buildLocalFallbackRebuiltBrief(
+          updatedAnalysis,
+          responsesMap,
+          ledgerSnapshot
         );
-        setEditableBrief(rebuilt.generated_brief);
-        setChecklist(rebuilt.deliverables_checklist);
-      } catch {
-        // Keep local updates intact even if brief rebuild endpoint is temporarily unreachable.
+        targetBrief = fallback.brief;
+        targetChecklist = fallback.checklist;
+      } else {
+        try {
+          const rebuilt = await rebuildBrief({
+            original_request: updatedAnalysis.original_request,
+            project_type: updatedAnalysis.project_type,
+            project_summary: updatedAnalysis.project_summary,
+            requirements: updatedAnalysis.requirements,
+            missing_decisions: updatedAnalysis.missing_decisions,
+            clarification_questions: updatedAnalysis.clarification_questions,
+            confirmed_client_answers: confirmedAnswers,
+            confirmed_decisions: confirmedDecisionsPayload,
+            draft_acceptance_criteria_suggestions:
+              updatedAnalysis.generated_brief.draft_acceptance_criteria_suggestions,
+            optional_ai_suggestions:
+              updatedAnalysis.generated_brief.optional_ai_suggestions,
+            contradictions_count: updatedAnalysis.contradictions.length,
+          });
+          setAnalysis((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  counts: {
+                    ...rebuilt.counts,
+                  },
+                  generated_brief: rebuilt.generated_brief,
+                  deliverables_checklist: rebuilt.deliverables_checklist,
+                }
+              : prev
+          );
+          targetBrief = rebuilt.generated_brief;
+          targetChecklist = rebuilt.deliverables_checklist;
+        } catch {
+          // Apply deterministic local rebuild cleanly if backend endpoint is offline.
+          const fallback = buildLocalFallbackRebuiltBrief(
+            updatedAnalysis,
+            responsesMap,
+            ledgerSnapshot
+          );
+          targetBrief = fallback.brief;
+          targetChecklist = fallback.checklist;
+        }
       }
+
+      const { mergedBrief, conflicts } = mergeBriefPreservingEdits({
+        currentBrief: editableBrief ?? updatedAnalysis.generated_brief,
+        rebuiltBrief: targetBrief,
+        editedFields: editedBriefFields,
+        existingConflicts: briefMergeConflicts,
+      });
+      setEditableBrief(mergedBrief);
+      setBriefMergeConflicts(conflicts);
+      setChecklist((prevChecklist) =>
+        mergeChecklistPreservingState({
+          currentChecklist: prevChecklist,
+          rebuiltChecklist: targetChecklist,
+          removedChecklistIds,
+        })
+      );
     },
-    []
+    [
+      connectionState,
+      decisionLedger,
+      editableBrief,
+      editedBriefFields,
+      briefMergeConflicts,
+      removedChecklistIds,
+    ]
   );
 
   const reviewRequirementClassification = useCallback(
@@ -381,30 +645,42 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       const updatedAnalysis: AnalysisResponse = {
         ...analysis,
         requirements: updatedReqs,
-        counts: localComputeCounts(updatedReqs, analysis),
+        counts: localComputeCounts(updatedReqs, analysis, decisionLedger),
       };
       setAnalysis(updatedAnalysis);
-      await syncRebuiltBrief(updatedAnalysis, clarificationResponses);
+      await syncRebuiltBrief(
+        updatedAnalysis,
+        clarificationResponses,
+        decisionLedger
+      );
     },
-    [analysis, clarificationResponses, syncRebuiltBrief]
+    [analysis, clarificationResponses, decisionLedger, syncRebuiltBrief]
   );
 
-  const updateDeveloperNote = useCallback((questionId: string, note: string) => {
-    setClarificationResponses((prev) => ({
-      ...prev,
-      [questionId]: {
-        ...(prev[questionId] ?? {
-          developerNote: "",
-          selectedSuggestion: "",
-          clientResponseDraft: "",
-          confirmedByClient: false,
-          confirmedResponse: "",
-          confirmedAt: null,
-        }),
-        developerNote: note,
-      },
-    }));
-  }, []);
+  const updateDeveloperNote = useCallback(
+    (questionId: string, note: string) => {
+      setClarificationResponses((prev) => ({
+        ...prev,
+        [questionId]: {
+          ...(prev[questionId] ?? {
+            developerNote: "",
+            selectedSuggestion: "",
+            clientResponseDraft: "",
+            confirmedByClient: false,
+            confirmedResponse: "",
+            confirmedAt: null,
+          }),
+          developerNote: note,
+        },
+      }));
+      setDecisionLedger((prev) =>
+        prev.map((d) =>
+          d.linkedQuestionId === questionId ? { ...d, notes: note } : d
+        )
+      );
+    },
+    []
+  );
 
   const selectSuggestedOption = useCallback(
     (questionId: string, option: string) => {
@@ -454,24 +730,166 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       const textToConfirm = existing?.clientResponseDraft.trim();
       if (!textToConfirm) return;
 
+      const confirmedAt = new Date().toISOString();
       const nextResponses: Record<string, ClarificationResponseState> = {
         ...clarificationResponses,
         [questionId]: {
           ...existing,
           confirmedByClient: true,
           confirmedResponse: textToConfirm,
-          confirmedAt: new Date().toISOString(),
+          confirmedAt,
         },
       };
       setClarificationResponses(nextResponses);
-      await syncRebuiltBrief(analysis, nextResponses);
+
+      const nextLedger = decisionLedger.map((entry) => {
+        if (entry.linkedQuestionId !== questionId) return entry;
+        const result = applyDecisionEntryUpdate(
+          entry,
+          {
+            status: "Confirmed",
+            clientResponse: textToConfirm,
+            notes: existing.developerNote,
+          },
+          "client_confirmation"
+        );
+        return result.updated;
+      });
+      setDecisionLedger(nextLedger);
+
+      const updatedAnalysis: AnalysisResponse = {
+        ...analysis,
+        counts: localComputeCounts(analysis.requirements, analysis, nextLedger),
+      };
+      setAnalysis(updatedAnalysis);
+      await syncRebuiltBrief(updatedAnalysis, nextResponses, nextLedger);
     },
-    [analysis, clarificationResponses, syncRebuiltBrief]
+    [analysis, clarificationResponses, decisionLedger, syncRebuiltBrief]
   );
+
+  const updateDecisionEntry = useCallback(
+    async (
+      decisionId: string,
+      patch: DecisionEntryPatch
+    ): Promise<{ ok: boolean; error: string | null }> => {
+      if (!analysis) {
+        return { ok: false, error: "No active project analysis." };
+      }
+      const target = decisionLedger.find((d) => d.id === decisionId);
+      if (!target) {
+        return { ok: false, error: `Decision ${decisionId} was not found.` };
+      }
+
+      const applied = applyDecisionEntryUpdate(target, patch, "user");
+      if (applied.error) {
+        return { ok: false, error: applied.error };
+      }
+
+      const nextLedger = decisionLedger.map((d) =>
+        d.id === decisionId ? applied.updated : d
+      );
+      setDecisionLedger(nextLedger);
+
+      // Bidirectional sync back to ClarificationResponses when linked to a question
+      let nextResponses = clarificationResponses;
+      if (target.linkedQuestionId) {
+        const qid = target.linkedQuestionId;
+        const prevResp = clarificationResponses[qid] ?? {
+          developerNote: "",
+          selectedSuggestion: "",
+          clientResponseDraft: "",
+          confirmedByClient: false,
+          confirmedResponse: "",
+          confirmedAt: null,
+        };
+        const isNowConfirmed =
+          applied.updated.status === "Confirmed" &&
+          Boolean(applied.updated.clientResponse.trim());
+        nextResponses = {
+          ...clarificationResponses,
+          [qid]: {
+            ...prevResp,
+            developerNote: applied.updated.notes,
+            clientResponseDraft:
+              applied.updated.clientResponse || prevResp.clientResponseDraft,
+            confirmedByClient: isNowConfirmed,
+            confirmedResponse: isNowConfirmed
+              ? applied.updated.clientResponse.trim()
+              : "",
+            confirmedAt: isNowConfirmed ? applied.updated.confirmedAt : null,
+          },
+        };
+        setClarificationResponses(nextResponses);
+      }
+
+      const updatedAnalysis: AnalysisResponse = {
+        ...analysis,
+        counts: localComputeCounts(analysis.requirements, analysis, nextLedger),
+      };
+      setAnalysis(updatedAnalysis);
+
+      const statusTransitionAffectsBrief =
+        applied.updated.status !== target.status ||
+        (applied.updated.status === "Confirmed" &&
+          applied.updated.clientResponse !== target.clientResponse);
+
+      if (statusTransitionAffectsBrief) {
+        await syncRebuiltBrief(updatedAnalysis, nextResponses, nextLedger);
+      }
+      return { ok: true, error: null };
+    },
+    [analysis, clarificationResponses, decisionLedger, syncRebuiltBrief]
+  );
+
+  const addDecisionEntry = useCallback(
+    (params: {
+      title: string;
+      category: string;
+      impact: RiskSeverity;
+      whyItMatters: string;
+      clarificationQuestion?: string;
+      owner?: string;
+    }): DecisionLedgerEntry | null => {
+      if (!analysis || !params.title.trim()) return null;
+      const created = createManualDecisionEntry({
+        projectId: analysis.analysis_id,
+        existingEntries: decisionLedger,
+        ...params,
+      });
+      setDecisionLedger((prev) => [created, ...prev]);
+      setSelectedDecisionId(created.id);
+      return created;
+    },
+    [analysis, decisionLedger]
+  );
+
+  const switchPersistedProject = useCallback((projectId: string): boolean => {
+    const loaded = loadPersistedProject(projectId);
+    if (!loaded) return false;
+    setAnalysis(loaded.analysis);
+    setEditableBrief(loaded.editableBrief ?? loaded.analysis.generated_brief);
+    setChecklist(
+      loaded.checklist.length > 0
+        ? loaded.checklist
+        : loaded.analysis.deliverables_checklist
+    );
+    setClarificationResponses(loaded.clarificationResponses);
+    setDecisionLedger(loaded.decisionLedger);
+    setSelectedDecisionId(loaded.decisionLedger[0]?.id ?? null);
+    setEditedBriefFields(loaded.editedBriefFields ?? {});
+    setRemovedChecklistIds(loaded.removedChecklistIds ?? []);
+    setBriefMergeConflicts(loaded.briefMergeConflicts ?? []);
+    setFocusedRequirementId(null);
+    setActiveProjectId(loaded.analysis.analysis_id);
+    return true;
+  }, []);
 
   const updateBriefField = useCallback(
     <K extends keyof GeneratedBrief>(field: K, value: GeneratedBrief[K]) => {
       setEditableBrief((prev) => (prev ? { ...prev, [field]: value } : prev));
+      setEditedBriefFields((prev) =>
+        prev[field] ? prev : { ...prev, [field]: true }
+      );
     },
     []
   );
@@ -504,9 +922,115 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     ]);
   }, []);
 
-  const removeChecklistItem = useCallback((itemId: string) => {
-    setChecklist((prev) => prev.filter((item) => item.id !== itemId));
-  }, []);
+  const removeChecklistItem = useCallback(
+    (itemId: string) => {
+      const target = checklist.find((item) => item.id === itemId);
+      setChecklist((prev) => prev.filter((item) => item.id !== itemId));
+      if (target && !target.id.startsWith("DEL-CUSTOM-")) {
+        const deletionKey = getChecklistDeletionKey(target);
+        setRemovedChecklistIds((prev) =>
+          prev.includes(deletionKey) ? prev : [...prev, deletionKey]
+        );
+      }
+    },
+    [checklist]
+  );
+
+  const resolveBriefConflict = useCallback(
+    (conflictId: string, strategy: "merge" | "keep_user") => {
+      const target = briefMergeConflicts.find((c) => c.id === conflictId);
+      if (!target) {
+        setBriefMergeConflicts((prev) =>
+          prev.filter((c) => c.id !== conflictId)
+        );
+        return;
+      }
+
+      if (strategy === "merge") {
+        setEditableBrief((prev) => {
+          if (!prev) return prev;
+          if (target.field === "confirmed_requirements") {
+            const existing = new Set(prev.confirmed_requirements);
+            const mergedLines = [
+              ...prev.confirmed_requirements,
+              ...target.newlyConfirmedLines.filter((l) => !existing.has(l)),
+            ];
+            return { ...prev, confirmed_requirements: mergedLines };
+          }
+          if (target.field === "outstanding_decisions") {
+            return {
+              ...prev,
+              outstanding_decisions: [...target.newlyConfirmedLines],
+            };
+          }
+          return prev;
+        });
+      }
+
+      setBriefMergeConflicts((prev) =>
+        prev.filter((c) => c.id !== conflictId)
+      );
+    },
+    [briefMergeConflicts]
+  );
+
+  const focusRequirementInDashboard = useCallback(
+    (reqId: string) => {
+      setFocusedRequirementId(reqId);
+      if (!analysis) return;
+      const req = analysis.requirements.find((r) => r.id === reqId);
+      if (req) {
+        selectRequirementEvidence(req);
+      }
+    },
+    [analysis, selectRequirementEvidence]
+  );
+
+  const createDecisionFromRisk = useCallback(
+    (risk: ScopeRiskItem): DecisionLedgerEntry | null => {
+      if (!analysis) return null;
+      const existing = decisionLedger.find(
+        (d) =>
+          (risk.linked_contradiction_id &&
+            d.linkedContradictionId === risk.linked_contradiction_id) ||
+          (risk.linked_requirement_ids.length > 0 &&
+            risk.linked_requirement_ids.every((rid) =>
+              d.linkedRequirementIds.includes(rid)
+            ))
+      );
+      if (existing) {
+        setSelectedDecisionId(existing.id);
+        return existing;
+      }
+
+      const firstReq =
+        risk.linked_requirement_ids.length > 0
+          ? analysis.requirements.find(
+              (r) => r.id === risk.linked_requirement_ids[0]
+            )
+          : undefined;
+
+      const created = createManualDecisionEntry({
+        projectId: analysis.analysis_id,
+        existingEntries: decisionLedger,
+        title: risk.title.replace(/^Requirement Ambiguity:\s*/i, ""),
+        category: risk.category || "Scope",
+        impact: risk.severity,
+        whyItMatters: risk.description,
+        clarificationQuestion: firstReq
+          ? `Can the client clarify scope and boundaries for ${firstReq.id} (${firstReq.title})?`
+          : "",
+        linkedRequirementIds: risk.linked_requirement_ids,
+        evidenceQuote: risk.evidence_quote,
+        evidenceVerified: Boolean(firstReq?.evidence_verified && risk.evidence_quote),
+        linkedContradictionId: risk.linked_contradiction_id,
+      });
+      setDecisionLedger((prev) => [created, ...prev]);
+      setSelectedDecisionId(created.id);
+      return created;
+    },
+    [analysis, decisionLedger]
+  );
 
   const value = useMemo<AnalysisContextValue>(
     () => ({
@@ -516,6 +1040,10 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       setOptionalProjectType,
       samples,
       backendHealth,
+      backendReadiness,
+      connectionState,
+      statusDetail,
+      retryConnection,
       refreshHealth,
       privacyAcknowledged,
       setPrivacyAcknowledged,
@@ -549,12 +1077,31 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       toggleChecklistItem,
       addChecklistItem,
       removeChecklistItem,
+      decisionLedger,
+      readinessAssessment,
+      selectedDecisionId,
+      setSelectedDecisionId,
+      updateDecisionEntry,
+      addDecisionEntry,
+      projectIndex,
+      switchPersistedProject,
+      editedBriefFields,
+      briefMergeConflicts,
+      resolveBriefConflict,
+      focusedRequirementId,
+      setFocusedRequirementId,
+      focusRequirementInDashboard,
+      createDecisionFromRisk,
     }),
     [
       originalRequest,
       optionalProjectType,
       samples,
       backendHealth,
+      backendReadiness,
+      connectionState,
+      statusDetail,
+      retryConnection,
       refreshHealth,
       privacyAcknowledged,
       setPrivacyAcknowledged,
@@ -583,6 +1130,19 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       toggleChecklistItem,
       addChecklistItem,
       removeChecklistItem,
+      decisionLedger,
+      readinessAssessment,
+      selectedDecisionId,
+      updateDecisionEntry,
+      addDecisionEntry,
+      projectIndex,
+      switchPersistedProject,
+      editedBriefFields,
+      briefMergeConflicts,
+      resolveBriefConflict,
+      focusedRequirementId,
+      focusRequirementInDashboard,
+      createDecisionFromRisk,
     ]
   );
 
@@ -591,6 +1151,10 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       {children}
     </AnalysisContext.Provider>
   );
+}
+
+export function useOptionalAnalysis(): AnalysisContextValue | null {
+  return useContext(AnalysisContext) ?? null;
 }
 
 export function useAnalysis(): AnalysisContextValue {

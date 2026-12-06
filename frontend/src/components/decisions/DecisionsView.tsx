@@ -1,8 +1,14 @@
 "use client";
 
-import { GitBranch, Layers } from "lucide-react";
-import type { DependencyEdge, MissingDecision } from "@/types/analysis";
+import Link from "next/link";
+import { ArrowRight, GitBranch, Layers } from "lucide-react";
+import type {
+  DecisionLedgerEntry,
+  DependencyEdge,
+  MissingDecision,
+} from "@/types/analysis";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 function priorityBadgeVariant(priority: "HIGH" | "MEDIUM" | "LOW") {
@@ -11,16 +17,34 @@ function priorityBadgeVariant(priority: "HIGH" | "MEDIUM" | "LOW") {
   return "neutral";
 }
 
+function ledgerBadgeVariant(status: DecisionLedgerEntry["status"]) {
+  if (status === "Confirmed") return "confirmed";
+  if (status === "Rejected") return "missing";
+  if (status === "Deferred") return "neutral";
+  if (status === "Awaiting Client" || status === "Question Prepared")
+    return "indigo";
+  return "unclear";
+}
+
 export function DecisionsView({
   missingDecisions,
   dependencies,
   unclearCount,
+  decisionLedger = [],
+  onSelectLedgerDecision,
 }: {
   missingDecisions: MissingDecision[];
   dependencies: DependencyEdge[];
   unclearCount: number;
+  decisionLedger?: DecisionLedgerEntry[];
+  onSelectLedgerDecision?: (decisionId: string) => void;
 }) {
-  const totalUnresolved = missingDecisions.length + unclearCount;
+  const unresolvedLedgerCount = decisionLedger.filter(
+    (d) => d.status !== "Confirmed" && d.status !== "Rejected"
+  ).length;
+  const totalUnresolved =
+    (decisionLedger.length > 0 ? unresolvedLedgerCount : missingDecisions.length) +
+    unclearCount;
 
   return (
     <div className="space-y-6">
@@ -47,6 +71,12 @@ export function DecisionsView({
             <Badge variant="neutral">
               Low: {missingDecisions.filter((d) => d.priority === "LOW").length}
             </Badge>
+            <Link href="/decisions">
+              <Button variant="outline" size="sm" className="gap-1">
+                <span>Open Decision Ledger</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
           </div>
         </CardContent>
       </Card>
@@ -66,35 +96,56 @@ export function DecisionsView({
             </CardContent>
           </Card>
         ) : (
-          missingDecisions.map((dec) => (
-            <Card key={dec.id}>
-              <CardContent className="space-y-2 pt-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-slate-500">
-                      {dec.id}
+          missingDecisions.map((dec) => {
+            const linkedEntry = decisionLedger.find(
+              (entry) => entry.linkedMissingDecisionId === dec.id
+            );
+            return (
+              <Card key={dec.id}>
+                <CardContent className="space-y-2 pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-500">
+                        {dec.id}
+                      </span>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        {dec.title}
+                      </h4>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {linkedEntry && (
+                        <Badge variant={ledgerBadgeVariant(linkedEntry.status)}>
+                          Ledger: {linkedEntry.status}
+                        </Badge>
+                      )}
+                      <Badge variant="neutral">{dec.category}</Badge>
+                      <Badge variant={priorityBadgeVariant(dec.priority)}>
+                        {dec.priority}
+                      </Badge>
+                    </div>
+                  </div>
+                  <p className="text-sm text-slate-700">{dec.reason}</p>
+                  <p className="text-xs text-slate-600">
+                    <strong>Why priority matters:</strong> {dec.priority_reason}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-2.5 text-xs text-slate-700">
+                    <span>
+                      <strong>Suggested question:</strong> {dec.suggested_question}
                     </span>
-                    <h4 className="text-sm font-semibold text-slate-900">
-                      {dec.title}
-                    </h4>
+                    {linkedEntry && (
+                      <Link
+                        href="/decisions"
+                        onClick={() => onSelectLedgerDecision?.(linkedEntry.id)}
+                        className="font-semibold text-indigo-700 hover:underline"
+                      >
+                        Manage {linkedEntry.id} in Ledger &rarr;
+                      </Link>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="neutral">{dec.category}</Badge>
-                    <Badge variant={priorityBadgeVariant(dec.priority)}>
-                      {dec.priority}
-                    </Badge>
-                  </div>
-                </div>
-                <p className="text-sm text-slate-700">{dec.reason}</p>
-                <p className="text-xs text-slate-600">
-                  <strong>Why priority matters:</strong> {dec.priority_reason}
-                </p>
-                <div className="rounded-md bg-slate-50 p-2.5 text-xs text-slate-700">
-                  <strong>Suggested question:</strong> {dec.suggested_question}
-                </div>
-              </CardContent>
-            </Card>
-          ))
+                </CardContent>
+              </Card>
+            );
+          })
         )}
       </div>
 

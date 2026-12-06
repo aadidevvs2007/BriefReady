@@ -1,50 +1,34 @@
-# BriefReady Testing Documentation
+# BriefReady Testing & Verification Guide
 
-## Testing Strategy
-
-BriefReady separates automated verification into backend unit/API/security/evaluation tests (Pytest), frontend component/workflow tests (Vitest + React Testing Library), and full-stack browser end-to-end tests (Playwright).
+All test suites are designed to run completely **offline** using mocked Gemini clients, deterministic intelligence assertions, isolated React Testing Library specs, and offline/mocked Playwright E2E flows—no live Gemini calls or production deployments are required during verification.
 
 ---
 
-## 1. Backend Test Suite (`backend/tests/`)
+## Verification Matrix
 
-- **`test_intelligence.py` (13 tests):** Input validation, exact verbatim evidence matching and Python offsets (including Unicode curly quotes and accents), repeated occurrences, unverified quote rejection, contextual ambiguity detection, missing vs. unclear deadline distinction, quantity/date/static-vs-dynamic contradiction checks, and deterministic brief builder restrictions.
-- **`test_api.py` (11 tests):** `GET /health`, `GET /api/samples`, Scenarios A–E, privacy acknowledgement enforcement, `/api/analyze/demo` preset restriction, `/api/brief/rebuild` provenance, and log privacy.
-- **`test_evaluation.py` (2 tests):** Validates all **32 synthetic scenarios** (`SYN-001`–`SYN-032`) in `test-data/sample_requests.json` across evidence verification, ambiguity detection, missing-decision checklists, contradiction checks, and clarification question links.
-- **`test_security.py` (21 tests covering all security, abuse-prevention & hardening controls):**
-  - Per-IP minute & UTC daily rate limits with `Retry-After` headers.
-  - Global per-minute & UTC daily Gemini limits and thread-safe atomic dual-window reservations.
-  - Individual attempt & retry accounting, blocking auto-retries on Gemini `429`, `max_output_tokens` and `MAX_TOKENS` rejection, `tools=None`.
-  - Concurrency lease limits, exception/`BaseException`/timeout `finally` release guarantees, and lease TTL heartbeat renewal during slow Gemini calls.
-  - Production fail-closed behaviour when Upstash Redis or Turnstile is missing or unreachable (`/ready` -> `503`, `/api/analyze` -> `503`, `/health` -> `200`).
-  - `UpstashRedisStore` mocked Lua `eval`, concurrency lease acquisition/renewal/release, atomic `SET NX` replay guard, and Redis outage checks.
-  - HTTP `413` body-size enforcement and configured `MAX_REQUEST_CHARS` limit.
-  - Cloudflare Turnstile validation (2,048-character token limit at `2048`/`2049`, valid, missing, invalid, expired/replayed `timeout-or-duplicate`, atomic Redis HMAC replay guard for sequential & concurrent reuse, wrong hostname, wrong action, Siteverify timeout).
-  - Owner-only `GET /api/admin/usage` (`401` unauthorized, `400` query param rejected, `503` when disabled, `200` with aggregated counts only).
-  - Keyed HMAC-SHA256 IP hashing and strict Render `CF-Connecting-IP` resolution via Python's `ipaddress` module (rejecting forged `X-Forwarded-For` / `True-Client-IP` / invalid headers when proxy headers are trusted).
-  - Raw request and API key exclusion from logs, UTC midnight reset logic, and demo-mode isolation from Gemini quota.
-  - Production `/docs`/`/redoc`/`/openapi.json` disablement, HTTPS-only HSTS enforcement, `>= 32`-char secret strength validation, lease-loss retry refusal, prompt-injection `UNTRUSTED DATA` / evidence-grounding tests, `gemini-3.5-flash-lite` SDK structured-output (`ThinkingLevel.LOW`, `180s` timeout / `X-Server-Timeout: 180`), and sanitized provider diagnostic logging & secret redaction (`400`, `403`, `404`, `429`, `503`, timeout, and network failures).
+| Suite | Command | Count | Coverage Summary |
+| :--- | :--- | :---: | :--- |
+| **Backend Pytest** | `python -m pytest backend/tests` | **55 tests** | API contracts, security guardrails, SDK config/retries, deterministic intelligence, Decision Ledger & Readiness parity |
+| **Python Packaging** | `python -m pip check` | — | Dependency compatibility check |
+| **Frontend Typecheck** | `npm --prefix frontend run typecheck` | — | `tsc --noEmit` strict TypeScript validation |
+| **Frontend Unit & UI Tests** | `npm --prefix frontend test` | **18 tests** | Core workspace workflow, Decision Ledger, Readiness parity, brief merge, checklist deletion identity, cold-start wake-up & POST gating |
+| **Frontend Production Build** | `npm --prefix frontend run build` | — | Next.js production bundle across all App Router routes |
+| **Playwright E2E** | `npm --prefix frontend run test:e2e` | **3 tests** | End-to-end UI workflows, Decision Ledger/Readiness state persistence, and brief rebuild/export flows |
+| **Secret & Hygiene Scan** | Python CI scanner + `git diff --check` | — | Verifies zero leaked keys/tokens across working tree & full Git history, clean formatting/whitespace |
 
 ---
 
-## 2. Frontend Test Suite (`frontend/tests/`)
+## Test File Breakdown
 
-- **`briefready.test.tsx` (5 tests):** Landing navigation, loading/error handling with preserved input, free-tier privacy acknowledgement gating, HTTP `429` `Retry-After` error messaging, split-view evidence highlighting, dashboard tabs, manual classification review, developer note vs. client confirmation workflow, brief editing with newline preservation, checklist interaction, clipboard copy, and Markdown/text export formatting.
-- **`tests/e2e/workflow.spec.ts` (1 full-stack Chromium test):** Walks all 8 screens against live FastAPI + Next.js on desktop (`1280x800`) and mobile (`390x844`).
+### Backend (`backend/tests/`) — 55 Tests
+- `test_security.py` (`21` tests): Gemini SDK `ThinkingLevel.LOW` and timeout configuration, zero automatic retries, structured output handling, key/secret log redaction, Turnstile/IP/rate-limit enforcement, admin header protections, quota bounds.
+- `test_intelligence.py` (`13` tests): Evidence substring verification, vague term detection, contradictions, dependencies, missing decisions, prioritization, clarification questions, deterministic brief building.
+- `test_api.py` (`11` tests): `/health`, `/ready`, `/api/samples`, `/api/analyze`, `/api/analyze/demo`, `/api/brief/rebuild`, error payloads & privacy disclosure.
+- `test_decision_ledger_readiness.py` (`8` tests): Non-empty client confirmation enforcement for `Confirmed` decisions, weighted Readiness scoring & blocker caps (`64`, `69`, `84`), `ROUND_HALF_UP` `.5` boundary parity (`39.5`, `69.5`, `84.5`, etc.), `Insufficiently Assessed` protection, and `Rejected` decision exclusion from confirmed brief deliverables.
+- `test_evaluation.py` (`2` tests): Fixture-level end-to-end intelligence accuracy checks.
 
----
-
-## 3. Actual Current Verification Status
-
-- **Backend (`D:\project_env`, Python 3.12.15):**
-  - `pip check`: **Passed** (0 broken requirements).
-  - `pytest -v`: **47 passed** (zero skipped tests; mocked Gemini & mocked Upstash/Siteverify for deterministic CI execution).
-  - `pip-audit` against `backend/requirements.txt` closure: **No known vulnerabilities found**.
-- **Frontend (`Node.js v24.10.0`, `npm 11.6.1`):**
-  - `npm ci`: **Passed**.
-  - `npm audit` & `npm audit --omit=dev`: **0 vulnerabilities**.
-  - `npm run typecheck`: **Passed** (0 errors).
-  - `npm test` (`vitest v4.1.12`): **Passed (5/5)**.
-  - `npm run build` (`next build`): **Passed** (Next.js `15.5.29`).
-  - `npm run test:e2e` (Playwright Chromium): **Passed (1/1)** against live FastAPI + Next.js.
-- **Live Production Verification:** Live Vercel (`https://brief-ready-indol.vercel.app`) + Render Oregon (`https://briefready-j8gb.onrender.com`) integration with `gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`, Upstash Redis, and Cloudflare Turnstile completed end-to-end analysis in production (not re-executed from automated CI).
+### Frontend (`frontend/tests/`) — 18 Vitest + 3 Playwright Tests
+- `briefready.test.tsx` (`5` tests): Core request workspace validation, sample/clarification/brief flows, and export behavior.
+- `ledger_readiness.test.tsx` (`8` tests): Python/TS readiness rounding parity, Decision Ledger 6-state lifecycle & audit history, manual brief edit preservation, conflict resolution, and stable content-backed checklist deletion keys (plus legacy migration isolation).
+- `wakeup.test.tsx` (`5` tests): `/health` -> `/ready` cold-start polling lifecycle, `"connecting"` / `"degraded"` / `"error"` / `"ready"` UI states, strict POST disabling across all non-ready states, input preservation, manual retry, and non-auto-submission upon readiness recovery.
+- `e2e/workflow.spec.ts` (`3` Playwright tests): Full multi-route user workflows across `/workspace`, `/dashboard`, `/clarifications`, `/decisions`, `/readiness`, and `/brief` with `localStorage` persistence verification. Playwright auto-starts the Next.js frontend server (`localhost:3000`); specs 1–2 require the local FastAPI backend running on `http://localhost:8000` (`uvicorn app.main:app --app-dir backend --port 8000`, using zero Gemini calls), while spec 3 stubs backend cold-start wake-up responses.

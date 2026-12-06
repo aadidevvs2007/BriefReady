@@ -5,8 +5,10 @@ import { usePathname } from "next/navigation";
 import {
   CheckSquare,
   FileText,
+  Gauge,
   LayoutDashboard,
   MessageSquareMore,
+  Scale,
   Sparkles,
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
@@ -16,13 +18,15 @@ import { Badge } from "@/components/ui/badge";
 const NAV_ITEMS = [
   { href: "/workspace", label: "Request Workspace", icon: FileText, requiresAnalysis: false },
   { href: "/dashboard", label: "Intelligence Dashboard", icon: LayoutDashboard, requiresAnalysis: true },
+  { href: "/decisions", label: "Decision Ledger", icon: Scale, requiresAnalysis: true },
+  { href: "/readiness", label: "Risk & Readiness", icon: Gauge, requiresAnalysis: true },
   { href: "/clarifications", label: "Clarifications", icon: MessageSquareMore, requiresAnalysis: true },
   { href: "/brief", label: "Project Brief", icon: CheckSquare, requiresAnalysis: true },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
-  const { analysis, backendHealth } = useAnalysis();
+  const { analysis, backendHealth, connectionState } = useAnalysis();
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur print:hidden">
@@ -73,7 +77,9 @@ export function Navbar() {
             <Badge variant="confirmed">Live Gemini Analysis</Badge>
           )}
           {backendHealth === null ? (
-            <Badge variant="neutral">API Offline</Badge>
+            <Badge variant="neutral">
+              {connectionState === "connecting" ? "Waking API..." : "API Offline"}
+            </Badge>
           ) : backendHealth.gemini_configured ? (
             <Badge variant="indigo">
               Gemini Ready{backendHealth.gemini_model ? ` (${backendHealth.gemini_model})` : ""}

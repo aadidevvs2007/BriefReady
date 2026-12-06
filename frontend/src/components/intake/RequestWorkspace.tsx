@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
+import { BackendConnectionStatus } from "@/components/status/BackendConnectionStatus";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +36,7 @@ export function RequestWorkspace() {
     setOptionalProjectType,
     samples,
     backendHealth,
+    connectionState,
     privacyAcknowledged,
     setPrivacyAcknowledged,
     turnstileToken,
@@ -64,6 +66,8 @@ export function RequestWorkspace() {
     (s) => s.original_request.trim() === originalRequest.trim()
   );
 
+  const isBackendReady = connectionState === "ready";
+
   const handleAnalyze = async () => {
     const ok = await runLiveAnalysis();
     if (ok) {
@@ -80,14 +84,17 @@ export function RequestWorkspace() {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Project Request Workspace
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Paste the client&apos;s raw email, chat message, or brief. Your
-          original wording is preserved verbatim for evidence verification.
-        </p>
+      <div className="mb-6 space-y-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Project Request Workspace
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Paste the client&apos;s raw email, chat message, or brief. Your
+            original wording is preserved verbatim for evidence verification.
+          </p>
+        </div>
+        <BackendConnectionStatus compact />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -216,6 +223,7 @@ export function RequestWorkspace() {
                     onClick={handleAnalyze}
                     disabled={
                       isAnalyzing ||
+                      !isBackendReady ||
                       isEmpty ||
                       isOverLimit ||
                       !privacyAcknowledged ||
@@ -240,7 +248,7 @@ export function RequestWorkspace() {
                       type="button"
                       variant="secondary"
                       onClick={handleSampleDemo}
-                      disabled={isAnalyzing}
+                      disabled={isAnalyzing || !isBackendReady}
                       title="Runs deterministic pipeline using illustrative sample fixture data (not a live Gemini call)"
                     >
                       <FlaskConical className="h-4 w-4" />
@@ -259,6 +267,17 @@ export function RequestWorkspace() {
                   <span>Clear Input</span>
                 </Button>
               </div>
+
+              {!isBackendReady && (
+                <p
+                  data-testid="backend-not-ready-hint"
+                  className="text-xs font-medium text-indigo-800"
+                >
+                  {connectionState === "error"
+                    ? "Demo server is unavailable right now. Use Retry above once ready — your entered text is preserved."
+                    : "Demo server is still connecting — analysis actions will automatically enable once connected. Your text is preserved."}
+                </p>
+              )}
 
               <p className="text-xs text-slate-500">
                 Disclosure: Live analysis sends submitted text to the Google

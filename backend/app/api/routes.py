@@ -458,14 +458,18 @@ def rebuild_project_brief(
         confirmed_client_answers=payload.confirmed_client_answers,
         draft_acceptance_criteria_suggestions=payload.draft_acceptance_criteria_suggestions,
         optional_ai_suggestions=payload.optional_ai_suggestions,
+        decision_resolutions=payload.confirmed_decisions,
     )
     checklist = build_deliverables_checklist(
-        payload.requirements, payload.missing_decisions
+        payload.requirements,
+        payload.missing_decisions,
+        decision_resolutions=payload.confirmed_decisions,
     )
     counts = compute_counts(
         requirements=payload.requirements,
         missing_decisions=payload.missing_decisions,
         contradictions_count=payload.contradictions_count,
+        decision_resolutions=payload.confirmed_decisions,
     )
     return BriefRebuildResponse(
         counts=counts,

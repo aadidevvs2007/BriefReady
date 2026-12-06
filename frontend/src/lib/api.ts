@@ -2,6 +2,7 @@ import type {
   AnalysisRequestPayload,
   AnalysisResponse,
   BackendHealth,
+  BackendReadiness,
   BriefRebuildRequestPayload,
   BriefRebuildResponsePayload,
   SampleRequestPreset,
@@ -71,15 +72,45 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   );
 }
 
-export async function checkBackendHealth(): Promise<BackendHealth> {
+export async function checkBackendHealth(options?: {
+  signal?: AbortSignal;
+}): Promise<BackendHealth> {
   const res = await fetch(`${getApiBaseUrl()}/health`, {
     method: "GET",
     cache: "no-store",
+    signal: options?.signal,
   });
   if (!res.ok) {
     throw await parseErrorResponse(res);
   }
-  return res.json();
+  const data = await res.json();
+  if (
+    !data ||
+    typeof data !== "object" ||
+    data.status !== "ok" ||
+    typeof data.gemini_configured !== "boolean"
+  ) {
+    throw new ApiError("Malformed backend /health response.", 502, "MALFORMED_RESPONSE");
+  }
+  return data as BackendHealth;
+}
+
+export async function checkBackendReadiness(options?: {
+  signal?: AbortSignal;
+}): Promise<{ httpStatus: number; data: BackendReadiness }> {
+  const res = await fetch(`${getApiBaseUrl()}/ready`, {
+    method: "GET",
+    cache: "no-store",
+    signal: options?.signal,
+  });
+  if (!res.ok && res.status !== 503) {
+    throw await parseErrorResponse(res);
+  }
+  const data = await res.json();
+  if (!data || typeof data !== "object" || typeof data.ready !== "boolean") {
+    throw new ApiError("Malformed backend /ready response.", 502, "MALFORMED_RESPONSE");
+  }
+  return { httpStatus: res.status, data: data as BackendReadiness };
 }
 
 export async function fetchSamplePresets(): Promise<SampleRequestPreset[]> {

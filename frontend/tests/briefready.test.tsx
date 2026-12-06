@@ -208,6 +208,19 @@ describe("BriefReady Frontend Workflows", () => {
           )
         );
       }
+      if (url.endsWith("/ready")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ready: true,
+              app_env: "test",
+              checks: { gemini_configured: true },
+              issues: [],
+            }),
+            { status: 200 }
+          )
+        );
+      }
       if (url.endsWith("/api/samples")) {
         return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
       }
@@ -253,7 +266,9 @@ describe("BriefReady Frontend Workflows", () => {
       /Your project request will be processed using the Google Gemini API/i
     );
     fireEvent.click(privacyCheckbox);
-    expect(submitBtn).toBeEnabled();
+    await waitFor(() => {
+      expect(submitBtn).toBeEnabled();
+    });
     fireEvent.click(submitBtn);
 
     expect(screen.getByText(/Analysing Request/i)).toBeInTheDocument();
@@ -284,6 +299,19 @@ describe("BriefReady Frontend Workflows", () => {
               gemini_configured: true,
               gemini_model: "gemini-3.5-flash-lite",
               config_message: null,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/ready")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ready: true,
+              app_env: "test",
+              checks: { gemini_configured: true },
+              issues: [],
             }),
             { status: 200 }
           )
@@ -342,6 +370,11 @@ describe("BriefReady Frontend Workflows", () => {
         /Your project request will be processed using the Google Gemini API/i
       )
     );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Analyse Request/i })
+      ).toBeEnabled();
+    });
     fireEvent.click(screen.getByRole("button", { name: /Analyse Request/i }));
 
     await waitFor(() => {
@@ -479,6 +512,19 @@ describe("BriefReady Frontend Workflows", () => {
           )
         );
       }
+      if (url.endsWith("/ready")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ready: true,
+              app_env: "test",
+              checks: { gemini_configured: true },
+              issues: [],
+            }),
+            { status: 200 }
+          )
+        );
+      }
       if (url.endsWith("/api/samples")) {
         return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
       }
@@ -516,6 +562,11 @@ describe("BriefReady Frontend Workflows", () => {
         /Your project request will be processed using the Google Gemini API/i
       )
     );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Analyse Request/i })
+      ).toBeEnabled();
+    });
     fireEvent.click(screen.getByRole("button", { name: /Analyse Request/i }));
 
     await waitFor(() => {

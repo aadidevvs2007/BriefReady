@@ -1,10 +1,25 @@
 """Pydantic schemas for BriefReady requests, intelligence outputs, and responses."""
 
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 ClassificationStatus = Literal["CONFIRMED", "UNCLEAR", "MISSING"]
+DecisionStatus = Literal[
+    "Unresolved",
+    "Question Prepared",
+    "Awaiting Client",
+    "Confirmed",
+    "Rejected",
+    "Deferred",
+]
+RiskSeverity = Literal["HIGH", "MEDIUM", "LOW"]
+ReadinessClassification = Literal[
+    "Not Ready",
+    "Needs Clarification",
+    "Ready for Estimation",
+    "Ready for Agreement",
+]
 PriorityLevel = Literal["HIGH", "MEDIUM", "LOW"]
 RequirementCategory = Literal[
     "objective",
@@ -233,6 +248,83 @@ class AnalysisResponse(BaseModel):
     )
 
 
+class DecisionResolutionSummary(BaseModel):
+    """Decision Ledger record synchronized with BriefRebuild and Readiness checks."""
+
+    id: str
+    title: str
+    status: DecisionStatus
+    client_response: str = ""
+    decision_summary: str = ""
+    category: str = "Scope"
+    impact: RiskSeverity = "MEDIUM"
+    linked_missing_decision_id: Optional[str] = None
+    linked_question_id: Optional[str] = None
+    linked_contradiction_id: Optional[str] = None
+    linked_requirement_ids: List[str] = Field(default_factory=list)
+    evidence_quote: str = ""
+    owner: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_confirmed_requires_client_response(self) -> "DecisionResolutionSummary":
+        """Ensure Confirmed decisions strictly carry explicit non-empty client response text."""
+        if self.status == "Confirmed" and not self.client_response.strip():
+            raise ValueError(
+                f"Decision {self.id} cannot be marked Confirmed without an explicit non-empty client confirmation response."
+            )
+        return self
+
+
+class ReadinessDimensionResult(BaseModel):
+    """Weighted readiness score breakdown for one deterministic dimension."""
+
+    key: Literal[
+        "scope_clarity",
+        "decision_completeness",
+        "dependency_resolution",
+        "delivery_definition",
+    ]
+    label: str
+    weight: float
+    status: Literal["Assessed", "Insufficiently Assessed"]
+    score: Optional[int] = Field(default=None, ge=0, le=100)
+    summary: str
+
+
+class ScopeRiskItem(BaseModel):
+    """Deterministic project scope risk linked directly to a Decision Ledger entry."""
+
+    id: str
+    title: str
+    description: str
+    severity: RiskSeverity
+    status: Literal["OPEN", "RESOLVED", "MONITORING"]
+    category: str
+    linked_decision_id: Optional[str] = None
+    linked_requirement_ids: List[str] = Field(default_factory=list)
+    linked_contradiction_id: Optional[str] = None
+    evidence_quote: str = ""
+    mitigation_note: str = ""
+
+
+class ReadinessAssessment(BaseModel):
+    """Complete deterministic Scope Risk & Readiness Assessment result."""
+
+    overall_score: int = Field(ge=0, le=100)
+    raw_score: int = Field(ge=0, le=100)
+    classification: ReadinessClassification
+    insufficiently_assessed: bool = False
+    blocker_cap_applied: bool = False
+    blocker_reasons: List[str] = Field(default_factory=list)
+    open_high_risks: int = 0
+    open_medium_risks: int = 0
+    open_low_risks: int = 0
+    unresolved_decisions_count: int = 0
+    confirmed_decisions_count: int = 0
+    dimensions: List[ReadinessDimensionResult] = Field(default_factory=list)
+    risks: List[ScopeRiskItem] = Field(default_factory=list)
+
+
 class BriefRebuildRequest(BaseModel):
     """Payload to deterministically rebuild a brief after human review or confirmed answers."""
 
@@ -243,6 +335,7 @@ class BriefRebuildRequest(BaseModel):
     missing_decisions: List[MissingDecision]
     clarification_questions: List[ClarificationQuestion]
     confirmed_client_answers: dict[str, str] = Field(default_factory=dict)
+    confirmed_decisions: List[DecisionResolutionSummary] = Field(default_factory=list)
     draft_acceptance_criteria_suggestions: List[str] = Field(default_factory=list)
     optional_ai_suggestions: List[str] = Field(default_factory=list)
     contradictions_count: int = Field(default=0, ge=0)

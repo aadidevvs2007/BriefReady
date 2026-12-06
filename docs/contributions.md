@@ -1,41 +1,25 @@
-# Team Ownership & Planned Contributions
+# Contributing to BriefReady
 
-This document records the planned division of responsibilities and contribution workflow for **BriefReady**. It reflects agreed team ownership and does not claim completed commit history prior to repository publication.
-
----
-
-## Team Members
-
-### Aadidev VS — Technical Lead & Backend/AI Engineer
-- Python 3.12 and FastAPI backend architecture (`backend/app/main.py`, `backend/app/api/routes.py`, `backend/app/core/`).
-- Google Gemini API (`google-genai`) structured extraction (`backend/app/intelligence/extraction.py`).
-- Independent verbatim evidence verification engine (`backend/app/intelligence/evidence.py`).
-- Requirement classification orchestration (`backend/app/services/analyzer.py`).
-- Rule-based NLP ambiguity detection (`backend/app/intelligence/ambiguity.py`) and domain missing-information checklists (`backend/app/intelligence/missing_info.py`).
-- Contradiction detection (`backend/app/intelligence/contradictions.py`), dependency mapping (`backend/app/intelligence/dependencies.py`), and transparent prioritisation (`backend/app/intelligence/prioritisation.py`).
-- Clarification question generation (`backend/app/intelligence/questions.py`) and deterministic brief builder (`backend/app/intelligence/brief_builder.py`).
-- Backend Pytest test suite and API contract validation.
-
-### Varshini RV — Frontend Developer & UI/UX Engineer
-- Next.js App Router, React, TypeScript, and Tailwind CSS architecture (`frontend/src/`).
-- Landing page (`frontend/src/components/landing/LandingView.tsx`) and navigation (`frontend/src/components/Navbar.tsx`).
-- Project Request Workspace (`frontend/src/components/intake/RequestWorkspace.tsx`) and illustrative sample selector.
-- Intelligence Dashboard split-view (`frontend/src/components/analysis/IntelligenceDashboard.tsx`) and interactive multi-occurrence evidence highlighter (`frontend/src/components/evidence/EvidenceHighlighter.tsx`).
-- Decision and dependency views (`frontend/src/components/decisions/DecisionsView.tsx`).
-- Client Clarification Workspace (`frontend/src/components/clarification/ClarificationWorkspace.tsx`) separating developer notes from confirmed client responses.
-- Editable Project Brief, deliverables checklist, clipboard/export, and print controls (`frontend/src/components/brief/EditableBriefView.tsx`).
-- Responsive layout accessibility and frontend Vitest / Playwright testing.
-
-### Shared Responsibilities
-- System architecture and Pydantic <-> TypeScript schema alignment (`backend/app/schemas/analysis.py` and `frontend/src/types/analysis.ts`).
-- End-to-end integration testing and debugging.
-- Repository hygiene, security auditing, documentation, deployment configuration, and hackathon demonstration preparation.
+BriefReady prioritizes deterministic correctness, strict AI boundary discipline, security hygiene, and zero regression across Python/TypeScript logic parity.
 
 ---
 
-## Contribution Guidelines
+## Engineering Guidelines
 
-1. Never commit `.env`, `.env.local`, API keys, `node_modules/`, or local Python environments.
-2. Keep `backend/app/schemas/analysis.py` and `frontend/src/types/analysis.ts` synchronized on any schema change.
-3. Run backend tests (`pytest -v` in `D:\project_env`) and frontend checks (`npm test`, `npm run typecheck`, `npm run build` once Node.js is available) before opening a pull request.
-4. Use [.github/pull_request_template.md](../.github/pull_request_template.md) for all pull requests.
+1. **Maintain Python / TypeScript Parity**
+   - Deterministic readiness weights, decision credits, blocker caps, classification thresholds, and `ROUND_HALF_UP` `.5` rounding rules in `backend/app/intelligence/readiness.py` and `frontend/src/lib/readiness.ts` must remain identical. Add paired parity regression tests when adjusting scoring rules.
+
+2. **Preserve Strict AI & Security Boundaries**
+   - Never invoke Gemini outside `backend/app/intelligence/extraction.py` during `POST /api/analyze`.
+   - Keep `POST /api/brief/rebuild`, Decision Ledger mutations, and Readiness scoring 100% deterministic.
+   - Keep POST submissions strictly gated on `connectionState === "ready"` in `RequestWorkspace` / frontend actions so cold-start `"connecting"` / `"degraded"` / `"error"` states preserve user drafts cleanly.
+
+3. **Respect Secret & CI Hygiene**
+   - Never commit real credentials or `.env` files (`.env.example` only).
+   - Keep working-tree and commit-history secret scans passing before opening a pull request.
+   - Use `.github/pull_request_template.md` and the offline verification suite documented in `docs/testing.md`.
+
+4. **Workflow Before Submitting Changes**
+   - Run backend unit/API/parity tests (`python -m pytest backend/tests`) and `python -m pip check`.
+   - Run frontend typecheck (`npm --prefix frontend run typecheck`), Vitest (`npm --prefix frontend test`), Next.js build (`npm --prefix frontend run build`), and Playwright E2E (`npm --prefix frontend run test:e2e`).
+   - Verify `git diff --check` is clean and production configs (`render.yaml`, active Oregon environment defaults, security controls) remain uncompromised unless explicitly scoped.

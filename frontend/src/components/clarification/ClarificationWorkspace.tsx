@@ -28,11 +28,15 @@ export function ClarificationWorkspace() {
   const {
     analysis,
     clarificationResponses,
+    decisionLedger,
+    connectionState,
+    setSelectedDecisionId,
     updateDeveloperNote,
     selectSuggestedOption,
     updateClientResponseDraft,
     confirmClientResponse,
   } = useAnalysis();
+  const isBackendReady = connectionState === "ready";
   const { copiedKey, copyText } = useClipboard();
 
   if (!analysis) {
@@ -97,6 +101,11 @@ export function ClarificationWorkspace() {
               </>
             )}
           </Button>
+          <Link href="/decisions">
+            <Button type="button" variant="outline">
+              Decision Ledger
+            </Button>
+          </Link>
           <Link href="/brief">
             <Button className="gap-1.5">
               <span>Review Project Brief</span>
@@ -248,7 +257,7 @@ export function ClarificationWorkspace() {
                         <Button
                           type="button"
                           size="sm"
-                          disabled={!state.clientResponseDraft.trim()}
+                          disabled={!isBackendReady || !state.clientResponseDraft.trim()}
                           onClick={() => confirmClientResponse(q.id)}
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -258,12 +267,38 @@ export function ClarificationWorkspace() {
                               : "Mark Confirmed by Client & Update Brief"}
                           </span>
                         </Button>
+                        {!isBackendReady && (
+                          <span className="text-xs font-medium text-indigo-800">
+                            Demo server is still connecting — brief updates will enable automatically once ready.
+                          </span>
+                        )}
                         {state.confirmedByClient && state.confirmedResponse && (
                           <span className="text-xs font-medium text-emerald-800">
                             Recorded in brief
                           </span>
                         )}
                       </div>
+                      {(() => {
+                        const linkedDec = decisionLedger.find(
+                          (d) => d.linkedQuestionId === q.id
+                        );
+                        if (!linkedDec) return null;
+                        return (
+                          <div className="mt-2 flex items-center justify-between border-t border-emerald-200/60 pt-2 text-xs text-emerald-900">
+                            <span>
+                              Linked Decision Ledger:{" "}
+                              <strong>{linkedDec.id}</strong> ({linkedDec.status})
+                            </span>
+                            <Link
+                              href="/decisions"
+                              onClick={() => setSelectedDecisionId(linkedDec.id)}
+                              className="font-semibold text-indigo-700 hover:underline"
+                            >
+                              View History &rarr;
+                            </Link>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </CardContent>

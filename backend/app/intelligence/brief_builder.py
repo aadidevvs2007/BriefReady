@@ -4,10 +4,11 @@ Assembles the working brief strictly from validated, human-reviewable data.
 Never asks an LLM to freely rewrite scope or fabricate deadlines/quantities.
 """
 
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 from app.schemas.analysis import (
     AnalysisCounts,
     ClarificationQuestion,
+    DecisionResolutionSummary,
     DeliverableChecklistItem,
     GeneratedBrief,
     MissingDecision,
@@ -19,28 +20,62 @@ def compute_counts(
     requirements: Sequence[Requirement],
     missing_decisions: Sequence[MissingDecision],
     contradictions_count: int = 0,
+    decision_resolutions: Sequence[DecisionResolutionSummary] = (),
 ) -> AnalysisCounts:
     """Compute real counts from validated requirements, decisions, and contradictions."""
     confirmed = sum(1 for r in requirements if r.status == "CONFIRMED")
     unclear = sum(1 for r in requirements if r.status == "UNCLEAR")
+
+    resolved_missing_ids = {
+        d.linked_missing_decision_id
+        for d in decision_resolutions
+        if d.linked_missing_decision_id and d.status in {"Confirmed", "Rejected"}
+    }
+    unresolved_missing = sum(
+        1 for m in missing_decisions if m.id not in resolved_missing_ids
+    )
+
+    resolved_contradiction_ids = {
+        d.linked_contradiction_id
+        for d in decision_resolutions
+        if d.linked_contradiction_id and d.status in {"Confirmed", "Rejected"}
+    }
+    effective_contradictions = max(
+        0, contradictions_count - len(resolved_contradiction_ids)
+    )
+
     return AnalysisCounts(
         confirmed_requirements=confirmed,
         unclear_requirements=unclear,
-        missing_decisions=len(missing_decisions),
-        potential_contradictions=contradictions_count,
+        missing_decisions=unresolved_missing,
+        potential_contradictions=effective_contradictions,
     )
 
 
 def build_deliverables_checklist(
     requirements: Sequence[Requirement],
     missing_decisions: Sequence[MissingDecision],
+    decision_resolutions: Sequence[DecisionResolutionSummary] = (),
 ) -> List[DeliverableChecklistItem]:
     """Generate structured deliverables checklist using confirmed scope first and marking unresolved items clearly."""
     items: List[DeliverableChecklistItem] = []
     counter = 1
+    resolution_by_missing_id = {
+        d.linked_missing_decision_id: d
+        for d in decision_resolutions
+        if d.linked_missing_decision_id
+    }
+    rejected_req_ids = {
+        req_id
+        for d in decision_resolutions
+        if d.status == "Rejected"
+        for req_id in d.linked_requirement_ids
+    }
 
-    # Confirmed deliverables & functional/design commitments
+    # Confirmed deliverables & functional/design commitments (excluding rejected scope)
     for req in requirements:
+        if req.id in rejected_req_ids:
+            continue
         if req.status == "CONFIRMED" and req.category in {
             "deliverable",
             "functional",
@@ -60,8 +95,10 @@ def build_deliverables_checklist(
             )
             counter += 1
 
-    # Unclear items that affect deliverables are included explicitly as To be confirmed
+    # Unclear items that affect deliverables are included explicitly as To be confirmed (unless rejected)
     for req in requirements:
+        if req.id in rejected_req_ids:
+            continue
         if req.status == "UNCLEAR" and req.category in {
             "deliverable",
             "functional",
@@ -81,19 +118,34 @@ def build_deliverables_checklist(
             )
             counter += 1
 
-    # Missing deliverable-level decisions marked To be confirmed
+    # Missing deliverable-level decisions marked To be confirmed (or Confirmed via Decision Ledger)
     for dec in missing_decisions:
         if dec.category in {"deliverable", "scope"}:
-            items.append(
-                DeliverableChecklistItem(
-                    id=f"DEL-{counter:03d}",
-                    title=f"{dec.title} (To be confirmed)",
-                    confirmed=False,
-                    status_label="To be confirmed",
-                    source_requirement_id=None,
-                    completed=False,
+            res = resolution_by_missing_id.get(dec.id)
+            if res and res.status == "Rejected":
+                continue
+            if res and res.status == "Confirmed" and res.client_response.strip():
+                items.append(
+                    DeliverableChecklistItem(
+                        id=f"DEL-{counter:03d}",
+                        title=f"{dec.title}: {res.client_response.strip()}",
+                        confirmed=True,
+                        status_label="Confirmed",
+                        source_requirement_id=None,
+                        completed=False,
+                    )
                 )
-            )
+            else:
+                items.append(
+                    DeliverableChecklistItem(
+                        id=f"DEL-{counter:03d}",
+                        title=f"{dec.title} (To be confirmed)",
+                        confirmed=False,
+                        status_label="To be confirmed",
+                        source_requirement_id=None,
+                        completed=False,
+                    )
+                )
             counter += 1
 
     return items
@@ -105,15 +157,30 @@ def build_deterministic_brief(
     requirements: Sequence[Requirement],
     missing_decisions: Sequence[MissingDecision],
     clarification_questions: Sequence[ClarificationQuestion],
-    confirmed_client_answers: Dict[str, str] | None = None,
+    confirmed_client_answers: Optional[Dict[str, str]] = None,
     draft_acceptance_criteria_suggestions: Sequence[str] = (),
     optional_ai_suggestions: Sequence[str] = (),
+    decision_resolutions: Sequence[DecisionResolutionSummary] = (),
 ) -> GeneratedBrief:
     """Assemble an editable, evidence-grounded project brief from validated data."""
     answers = confirmed_client_answers or {}
+    rejected_req_ids = {
+        req_id
+        for d in decision_resolutions
+        if d.status == "Rejected"
+        for req_id in d.linked_requirement_ids
+    }
 
-    confirmed_reqs = [r for r in requirements if r.status == "CONFIRMED"]
-    unclear_reqs = [r for r in requirements if r.status == "UNCLEAR"]
+    confirmed_reqs = [
+        r
+        for r in requirements
+        if r.status == "CONFIRMED" and r.id not in rejected_req_ids
+    ]
+    unclear_reqs = [
+        r
+        for r in requirements
+        if r.status == "UNCLEAR" and r.id not in rejected_req_ids
+    ]
 
     objectives = [
         f"{r.title}: {r.description}"
@@ -128,10 +195,6 @@ def build_deterministic_brief(
     confirmed_requirement_lines = [
         f"[{r.id}] {r.title} — {r.description}" for r in confirmed_reqs
     ]
-    if not confirmed_requirement_lines:
-        confirmed_requirement_lines = [
-            "No fully verified requirements confirmed yet — review unclear items below."
-        ]
 
     confirmed_deliverables = [
         f"[{r.id}] {r.title}: {r.description}"
@@ -181,7 +244,7 @@ def build_deterministic_brief(
             "Client & developer responsibilities (content, assets, hosting): To be confirmed"
         ]
 
-    # Map confirmed client clarification responses cleanly with provenance!
+    # Map confirmed client clarification responses & Decision Ledger records cleanly with provenance!
     answered_question_ids = {qid for qid, ans in answers.items() if ans.strip()}
     confirmed_clarification_notes: List[str] = []
     for q in clarification_questions:
@@ -190,24 +253,71 @@ def build_deterministic_brief(
                 f"[Confirmed via {q.id}] {q.question} -> Client response: {answers[q.id].strip()}"
             )
 
+    resolution_by_missing_id = {
+        d.linked_missing_decision_id: d
+        for d in decision_resolutions
+        if d.linked_missing_decision_id
+    }
+    captured_question_ids = set(answered_question_ids)
+    confirmed_ledger_notes: List[str] = []
+    deferred_or_excluded_notes: List[str] = []
+    resolved_requirement_ids: set[str] = set()
+
+    for dec_res in decision_resolutions:
+        if dec_res.status == "Confirmed" and dec_res.client_response.strip():
+            resolved_requirement_ids.update(dec_res.linked_requirement_ids)
+            if dec_res.linked_question_id and dec_res.linked_question_id in captured_question_ids:
+                continue
+            confirmed_ledger_notes.append(
+                f"[Confirmed Decision {dec_res.id}] {dec_res.title} -> Client response: {dec_res.client_response.strip()}"
+            )
+        elif dec_res.status == "Deferred":
+            note = dec_res.decision_summary.strip() or dec_res.client_response.strip() or "Deferred for later phase"
+            deferred_or_excluded_notes.append(
+                f"[Deferred Decision {dec_res.id}] {dec_res.title} — {note}"
+            )
+        elif dec_res.status == "Rejected":
+            resolved_requirement_ids.update(dec_res.linked_requirement_ids)
+            note = dec_res.decision_summary.strip() or dec_res.client_response.strip() or "Excluded by decision review"
+            deferred_or_excluded_notes.append(
+                f"[Rejected / Excluded {dec_res.id}] {dec_res.title} — {note}"
+            )
+
     outstanding_decisions: List[str] = []
     for r in unclear_reqs:
+        if r.id in resolved_requirement_ids:
+            continue
         outstanding_decisions.append(
             f"[{r.id} - UNCLEAR] {r.title}: To be confirmed ({r.explanation})"
         )
     for dec in missing_decisions:
-        # Check if a linked clarification question has been explicitly confirmed by client
+        # Check if a linked clarification question or Decision Ledger item has resolved this item
         linked_confirmed = any(
             q.related_decision_id == dec.id and q.id in answered_question_ids
             for q in clarification_questions
         )
-        if not linked_confirmed:
+        ledger_res = resolution_by_missing_id.get(dec.id)
+        if linked_confirmed or (ledger_res and ledger_res.status in {"Confirmed", "Rejected"}):
+            continue
+        if ledger_res and ledger_res.status == "Deferred":
+            note = ledger_res.decision_summary.strip() or "Deferred"
             outstanding_decisions.append(
-                f"[{dec.id} - {dec.priority}] {dec.title}: To be confirmed ({dec.reason})"
+                f"[{dec.id} - DEFERRED] {dec.title}: Deferred — {note}"
             )
+            continue
+        outstanding_decisions.append(
+            f"[{dec.id} - {dec.priority}] {dec.title}: To be confirmed ({dec.reason})"
+        )
 
     if confirmed_clarification_notes:
         confirmed_requirement_lines.extend(confirmed_clarification_notes)
+    if confirmed_ledger_notes:
+        confirmed_requirement_lines.extend(confirmed_ledger_notes)
+
+    if not confirmed_requirement_lines:
+        confirmed_requirement_lines = [
+            "No fully verified requirements confirmed yet — review unclear items below."
+        ]
 
     if not outstanding_decisions:
         outstanding_decisions = ["No unresolved decisions remaining."]
@@ -235,6 +345,8 @@ def build_deterministic_brief(
         else f"{r.id} ({r.status}): No verified verbatim quote"
         for r in requirements
     ]
+    if deferred_or_excluded_notes:
+        traceability_notes.extend(deferred_or_excluded_notes)
 
     return GeneratedBrief(
         project_overview=project_summary.strip(),

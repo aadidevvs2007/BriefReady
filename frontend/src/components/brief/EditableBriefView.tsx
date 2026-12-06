@@ -70,6 +70,10 @@ export function EditableBriefView() {
     addChecklistItem,
     removeChecklistItem,
     clarificationResponses,
+    decisionLedger,
+    readinessAssessment,
+    briefMergeConflicts,
+    resolveBriefConflict,
   } = useAnalysis();
   const { copiedKey, copyText } = useClipboard();
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
@@ -221,6 +225,77 @@ export function EditableBriefView() {
           </Button>
         </div>
       </div>
+
+      {readinessAssessment && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs sm:text-sm shadow-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-semibold text-slate-900">
+              Readiness: {readinessAssessment.overall_score}/100 (
+              {readinessAssessment.classification})
+            </span>
+            <span className="text-slate-600">
+              {readinessAssessment.confirmed_decisions_count}/
+              {decisionLedger.length} ledger decision(s) confirmed
+            </span>
+            {readinessAssessment.open_high_risks > 0 && (
+              <Badge variant="missing">
+                {readinessAssessment.open_high_risks} High Risk Blocker(s)
+              </Badge>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/decisions"
+              className="font-medium text-indigo-700 hover:underline"
+            >
+              Decision Ledger &rarr;
+            </Link>
+            <Link
+              href="/readiness"
+              className="font-medium text-indigo-700 hover:underline"
+            >
+              Risk &amp; Readiness &rarr;
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {briefMergeConflicts.length > 0 && (
+        <div className="mb-6 space-y-3" data-testid="brief-merge-conflicts">
+          {briefMergeConflicts.map((conflict) => (
+            <Alert key={conflict.id} variant="warning">
+              <div className="space-y-2 text-xs sm:text-sm">
+                <p className="font-semibold">
+                  Manual Edit Conflict Review — {conflict.fieldLabel}
+                </p>
+                <p>{conflict.message}</p>
+                <div className="rounded border border-amber-200 bg-white/80 p-2 font-mono text-xs text-slate-800">
+                  {conflict.newlyConfirmedLines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => resolveBriefConflict(conflict.id, "merge")}
+                  >
+                    Merge Newly Confirmed Items
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => resolveBriefConflict(conflict.id, "keep_user")}
+                  >
+                    Keep My Current Edits
+                  </Button>
+                </div>
+              </div>
+            </Alert>
+          ))}
+        </div>
+      )}
 
       {analysis.mode === "sample_demo" && (
         <Alert variant="warning" className="mb-6">

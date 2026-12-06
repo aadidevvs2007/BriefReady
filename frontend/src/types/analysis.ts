@@ -185,6 +185,19 @@ export interface BackendHealth {
   config_message: string | null;
 }
 
+export interface BackendReadiness {
+  ready: boolean;
+  app_env: string;
+  checks: Record<string, boolean | null>;
+  issues: string[];
+}
+
+export type BackendConnectionState =
+  | "connecting"
+  | "ready"
+  | "degraded"
+  | "error";
+
 export interface ClarificationResponseState {
   developerNote: string;
   selectedSuggestion: string;
@@ -192,6 +205,142 @@ export interface ClarificationResponseState {
   confirmedByClient: boolean;
   confirmedResponse: string;
   confirmedAt: string | null;
+}
+
+export type DecisionStatus =
+  | "Unresolved"
+  | "Question Prepared"
+  | "Awaiting Client"
+  | "Confirmed"
+  | "Rejected"
+  | "Deferred";
+
+export type RiskSeverity = "HIGH" | "MEDIUM" | "LOW";
+
+export type ReadinessClassification =
+  | "Not Ready"
+  | "Needs Clarification"
+  | "Ready for Estimation"
+  | "Ready for Agreement";
+
+export interface DecisionHistoryEvent {
+  id: string;
+  timestamp: string;
+  actor: "system" | "user" | "client_confirmation";
+  action: string;
+  fromStatus: DecisionStatus | null;
+  toStatus: DecisionStatus | null;
+  note: string;
+}
+
+export interface DecisionLedgerEntry {
+  id: string;
+  projectId: string;
+  title: string;
+  category: string;
+  impact: RiskSeverity;
+  status: DecisionStatus;
+  whyItMatters: string;
+  evidenceQuote: string;
+  evidenceVerified: boolean;
+  linkedRequirementIds: string[];
+  linkedQuestionId: string | null;
+  linkedMissingDecisionId: string | null;
+  linkedContradictionId: string | null;
+  clarificationQuestion: string;
+  clientResponse: string;
+  decisionSummary: string;
+  owner: string;
+  notes: string;
+  aiSuggestedOptions: string[];
+  createdAt: string;
+  updatedAt: string;
+  confirmedAt: string | null;
+  history: DecisionHistoryEvent[];
+}
+
+export interface DecisionResolutionSummaryPayload {
+  id: string;
+  title: string;
+  status: DecisionStatus;
+  client_response: string;
+  decision_summary: string;
+  category: string;
+  impact: RiskSeverity;
+  linked_missing_decision_id: string | null;
+  linked_question_id: string | null;
+  linked_contradiction_id: string | null;
+  linked_requirement_ids: string[];
+  evidence_quote: string;
+  owner: string | null;
+}
+
+export interface ReadinessDimensionResult {
+  key:
+    | "scope_clarity"
+    | "decision_completeness"
+    | "dependency_resolution"
+    | "delivery_definition";
+  label: string;
+  weight: number;
+  status: "Assessed" | "Insufficiently Assessed";
+  score: number | null;
+  summary: string;
+}
+
+export interface ScopeRiskItem {
+  id: string;
+  title: string;
+  description: string;
+  severity: RiskSeverity;
+  status: "OPEN" | "RESOLVED" | "MONITORING";
+  category: string;
+  linked_decision_id: string | null;
+  linked_requirement_ids: string[];
+  linked_contradiction_id: string | null;
+  evidence_quote: string;
+  mitigation_note: string;
+}
+
+export interface ReadinessAssessment {
+  overall_score: number;
+  raw_score: number;
+  classification: ReadinessClassification;
+  insufficiently_assessed: boolean;
+  blocker_cap_applied: boolean;
+  blocker_reasons: string[];
+  open_high_risks: number;
+  open_medium_risks: number;
+  open_low_risks: number;
+  unresolved_decisions_count: number;
+  confirmed_decisions_count: number;
+  dimensions: ReadinessDimensionResult[];
+  risks: ScopeRiskItem[];
+}
+
+export type EditableBriefFieldsMap = Partial<
+  Record<keyof GeneratedBrief, boolean>
+>;
+
+export interface BriefMergeConflict {
+  id: string;
+  field: keyof GeneratedBrief;
+  fieldLabel: string;
+  userEditedLines: string[];
+  newlyConfirmedLines: string[];
+  message: string;
+  createdAt: string;
+}
+
+export interface PersistedProjectSummary {
+  projectId: string;
+  projectType: string;
+  snippet: string;
+  updatedAt: string;
+  readinessScore: number;
+  readinessClassification: ReadinessClassification;
+  unresolvedDecisions: number;
+  totalDecisions: number;
 }
 
 export interface BriefRebuildRequestPayload {
@@ -202,6 +351,7 @@ export interface BriefRebuildRequestPayload {
   missing_decisions: MissingDecision[];
   clarification_questions: ClarificationQuestion[];
   confirmed_client_answers: Record<string, string>;
+  confirmed_decisions?: DecisionResolutionSummaryPayload[];
   draft_acceptance_criteria_suggestions: string[];
   optional_ai_suggestions: string[];
   contradictions_count: number;
