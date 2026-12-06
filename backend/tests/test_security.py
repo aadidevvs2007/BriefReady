@@ -83,7 +83,7 @@ def _base_dev_settings(**overrides) -> Settings:
     defaults = dict(
         app_env="development",
         gemini_api_key="test-key-not-real",
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         gemini_daily_call_limit=10,
         gemini_calls_per_minute=2,
         gemini_max_concurrent_calls=1,
@@ -123,7 +123,7 @@ def test_per_ip_minute_and_daily_rate_limits_return_429_with_retry_after(monkeyp
     client = _make_app_client(settings)
 
     def ok_extract(self, original_request, optional_project_type=None):
-        return LLMExtractionOutput.model_validate_json(_sample_extraction_json()), "gemini-3.8-flash", None
+        return LLMExtractionOutput.model_validate_json(_sample_extraction_json()), "gemini-3.5-flash-lite", None
 
     monkeypatch.setattr(GeminiRequirementExtractor, "extract", ok_extract)
 
@@ -242,7 +242,7 @@ def test_gemini_wrapper_counts_retries_blocks_429_retry_and_enforces_token_confi
         settings, quota_coordinator=coord, client_factory=factory_retry
     )
     parsed, model_used, usage = extractor.extract("Build a 2-page website.")
-    assert model_used == "gemini-3.8-flash"
+    assert model_used == "gemini-3.5-flash-lite"
     assert len(parsed.requirements) == 1
     assert usage is not None
     assert usage.prompt_tokens == 120
@@ -319,7 +319,7 @@ def test_production_fails_closed_without_redis_and_turnstile():
     prod_no_redis = Settings(
         app_env="production",
         gemini_api_key="key",
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         rate_limit_hmac_secret="prod-hmac-secret-0123456789abcdef012345",
         admin_usage_token="prod-admin-token-0123456789abcdef01234",
         turnstile_enabled=True,
@@ -350,7 +350,7 @@ def test_production_fails_closed_without_redis_and_turnstile():
     prod_no_turnstile = Settings(
         app_env="production",
         gemini_api_key="key",
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         upstash_redis_rest_url="https://example.upstash.io",
         upstash_redis_rest_token="token",
         rate_limit_hmac_secret="prod-hmac-secret-0123456789abcdef012345",
@@ -1054,7 +1054,7 @@ def test_prompt_injection_resistance_and_evidence_grounding(monkeypatch):
         def manipulated_extract(
             self, original_request, optional_project_type=None, out=parsed
         ):
-            return out, "gemini-3.8-flash", None
+            return out, "gemini-3.5-flash-lite", None
 
         with monkeypatch.context() as mp:
             mp.setattr(GeminiRequirementExtractor, "extract", manipulated_extract)
@@ -1073,14 +1073,19 @@ def test_prompt_injection_resistance_and_evidence_grounding(monkeypatch):
         assert "UNTRUSTED DATA" not in json.dumps(data)
 
 
-def test_gemini_38_flash_configuration_and_sdk_structured_call():
+def test_gemini_35_flash_lite_configuration_and_sdk_structured_call():
     from google import genai
     from google.genai import types
     from app.core.config import SUPPORTED_GEMINI_MODELS, validate_gemini_configuration
 
-    assert "gemini-3.8-flash" in SUPPORTED_GEMINI_MODELS
+    assert "gemini-3.5-flash-lite" in SUPPORTED_GEMINI_MODELS
 
-    for candidate in ("gemini-3.8-flash", "models/gemini-3.8-flash", "gemini-2.5-flash"):
+    for candidate in (
+        "gemini-3.5-flash-lite",
+        "models/gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
+    ):
         ok, normalized = validate_gemini_configuration(
             _base_dev_settings(gemini_model=candidate)
         )
@@ -1092,9 +1097,9 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
     )
     assert bad_ok is False
 
-    # Default application settings use 90s Gemini timeout (120s concurrency lease TTL)
+    # Default application settings use 180s Gemini timeout (210s concurrency lease TTL)
     default_settings = Settings()
-    assert default_settings.gemini_timeout_seconds == 90.0
+    assert default_settings.gemini_timeout_seconds == 180.0
 
     # Exercise real google-genai Client serialization with mocked HTTP transport
     captured = {}
@@ -1125,17 +1130,17 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
 
     store = InMemoryQuotaStore()
     settings = _base_dev_settings(
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         gemini_max_output_tokens=4096,
         gemini_max_retries=0,
     )
-    assert settings.gemini_timeout_seconds == 90.0
+    assert settings.gemini_timeout_seconds == 180.0
     coord = GeminiQuotaCoordinator(settings, store)
-    assert coord.lease_ttl_seconds() == 120
+    assert coord.lease_ttl_seconds() == 210
 
-    # Verify default _build_client wires 90,000 ms timeout and attempts=1 without custom factory
+    # Verify default _build_client wires 180,000 ms timeout and attempts=1 without custom factory
     real_client = GeminiRequirementExtractor(settings, quota_coordinator=coord)._build_client()
-    assert real_client._api_client._http_options.timeout == 90000
+    assert real_client._api_client._http_options.timeout == 180000
     assert real_client._api_client._http_options.retry_options.attempts == 1
 
     observed_timeout_ms = {}
@@ -1155,19 +1160,19 @@ def test_gemini_38_flash_configuration_and_sdk_structured_call():
         settings, quota_coordinator=coord, client_factory=sdk_mock_factory
     )
     parsed, model_used, usage = extractor.extract("Build a 2-page website.")
-    assert model_used == "gemini-3.8-flash"
+    assert model_used == "gemini-3.5-flash-lite"
     assert len(parsed.requirements) == 1
     assert usage is not None
     assert usage.provider_calls_attempted == 1
     assert usage.total_tokens == 130
-    assert observed_timeout_ms["value"] == 90000
-    assert captured["url"].endswith("/models/gemini-3.8-flash:generateContent")
-    assert captured["headers"].get("x-server-timeout") == "90"
+    assert observed_timeout_ms["value"] == 180000
+    assert captured["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert captured["headers"].get("x-server-timeout") == "180"
     assert captured["timeout"] == {
-        "connect": 90.0,
-        "read": 90.0,
-        "write": 90.0,
-        "pool": 90.0,
+        "connect": 180.0,
+        "read": 180.0,
+        "write": 180.0,
+        "pool": 180.0,
     }
     body = captured["body"]
     assert "systemInstruction" in body
@@ -1193,7 +1198,7 @@ def test_provider_error_diagnostic_logging_and_redaction():
 
     secret_user_text = "CONFIDENTIAL_MERGER_PROJECT_XYZ987 Build internal portal"
     settings = _base_dev_settings(
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         gemini_api_key="AIza_TEST_CFG_SECRET_9999999999",
         upstash_redis_rest_token="upstash-secret-token-999999",
         turnstile_secret_key="cf-secret-key-999999",
@@ -1250,7 +1255,7 @@ def test_provider_error_diagnostic_logging_and_redaction():
                         "error": {
                             "code": 404,
                             "status": "NOT_FOUND",
-                            "message": "models/gemini-3.8-flash is not found for API version v1beta",
+                            "message": "models/gemini-3.5-flash-lite is not found for API version v1beta",
                         }
                     },
                 ),
@@ -1341,7 +1346,7 @@ def test_provider_error_diagnostic_logging_and_redaction():
 
             logged = log_stream.getvalue()
             assert "event=gemini_provider_error" in logged
-            assert "model=gemini-3.8-flash" in logged
+            assert "model=gemini-3.5-flash-lite" in logged
             assert "attempt=1/1" in logged
             assert "elapsed_ms=" in logged
             assert f"exception_class={expected_cls}" in logged

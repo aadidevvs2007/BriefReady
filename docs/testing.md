@@ -11,7 +11,7 @@ BriefReady separates automated verification into backend unit/API/security/evalu
 - **`test_intelligence.py` (13 tests):** Input validation, exact verbatim evidence matching and Python offsets (including Unicode curly quotes and accents), repeated occurrences, unverified quote rejection, contextual ambiguity detection, missing vs. unclear deadline distinction, quantity/date/static-vs-dynamic contradiction checks, and deterministic brief builder restrictions.
 - **`test_api.py` (11 tests):** `GET /health`, `GET /api/samples`, Scenarios A–E, privacy acknowledgement enforcement, `/api/analyze/demo` preset restriction, `/api/brief/rebuild` provenance, and log privacy.
 - **`test_evaluation.py` (2 tests):** Validates all **32 synthetic scenarios** (`SYN-001`–`SYN-032`) in `test-data/sample_requests.json` across evidence verification, ambiguity detection, missing-decision checklists, contradiction checks, and clarification question links.
-- **`test_security.py` (20 tests covering all security, abuse-prevention & hardening controls):**
+- **`test_security.py` (21 tests covering all security, abuse-prevention & hardening controls):**
   - Per-IP minute & UTC daily rate limits with `Retry-After` headers.
   - Global per-minute & UTC daily Gemini limits and thread-safe atomic dual-window reservations.
   - Individual attempt & retry accounting, blocking auto-retries on Gemini `429`, `max_output_tokens` and `MAX_TOKENS` rejection, `tools=None`.
@@ -23,7 +23,7 @@ BriefReady separates automated verification into backend unit/API/security/evalu
   - Owner-only `GET /api/admin/usage` (`401` unauthorized, `400` query param rejected, `503` when disabled, `200` with aggregated counts only).
   - Keyed HMAC-SHA256 IP hashing and strict Render `CF-Connecting-IP` resolution via Python's `ipaddress` module (rejecting forged `X-Forwarded-For` / `True-Client-IP` / invalid headers when proxy headers are trusted).
   - Raw request and API key exclusion from logs, UTC midnight reset logic, and demo-mode isolation from Gemini quota.
-  - Production `/docs`/`/redoc`/`/openapi.json` disablement, HTTPS-only HSTS enforcement, `>= 32`-char secret strength validation, lease-loss retry refusal, prompt-injection `UNTRUSTED DATA` / evidence-grounding tests, and `gemini-3.8-flash` SDK structured-output configuration tests.
+  - Production `/docs`/`/redoc`/`/openapi.json` disablement, HTTPS-only HSTS enforcement, `>= 32`-char secret strength validation, lease-loss retry refusal, prompt-injection `UNTRUSTED DATA` / evidence-grounding tests, `gemini-3.5-flash-lite` SDK structured-output (`ThinkingLevel.LOW`, `180s` timeout / `X-Server-Timeout: 180`), and sanitized provider diagnostic logging & secret redaction (`400`, `403`, `404`, `429`, `503`, timeout, and network failures).
 
 ---
 
@@ -38,7 +38,7 @@ BriefReady separates automated verification into backend unit/API/security/evalu
 
 - **Backend (`D:\project_env`, Python 3.12.15):**
   - `pip check`: **Passed** (0 broken requirements).
-  - `pytest -v`: **46 passed** (zero skipped tests; mocked Gemini & mocked Upstash/Siteverify for deterministic CI execution).
+  - `pytest -v`: **47 passed** (zero skipped tests; mocked Gemini & mocked Upstash/Siteverify for deterministic CI execution).
   - `pip-audit` against `backend/requirements.txt` closure: **No known vulnerabilities found**.
 - **Frontend (`Node.js v24.10.0`, `npm 11.6.1`):**
   - `npm ci`: **Passed**.
@@ -47,4 +47,4 @@ BriefReady separates automated verification into backend unit/API/security/evalu
   - `npm test` (`vitest v4.1.12`): **Passed (5/5)**.
   - `npm run build` (`next build`): **Passed** (Next.js `15.5.29`).
   - `npm run test:e2e` (Playwright Chromium): **Passed (1/1)** against live FastAPI + Next.js.
-- **External Services Not Live-Tested Locally:** Live Google Gemini API (`GEMINI_API_KEY`), live Upstash Redis (`UPSTASH_REDIS_REST_URL`), and live Cloudflare Turnstile (`TURNSTILE_SECRET_KEY`) remain externally blocked until owner credentials are configured.
+- **Live Production Verification:** Live Vercel (`https://brief-ready-indol.vercel.app`) + Render Oregon (`https://briefready-j8gb.onrender.com`) integration with `gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`, Upstash Redis, and Cloudflare Turnstile completed end-to-end analysis in production (not re-executed from automated CI).

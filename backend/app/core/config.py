@@ -15,6 +15,7 @@ SUPPORTED_GEMINI_MODEL_PREFIXES = (
 )
 
 SUPPORTED_GEMINI_MODELS = {
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-2.5-flash",
     "gemini-2.5-pro",
@@ -50,7 +51,7 @@ class Settings(BaseSettings):
     gemini_max_concurrent_calls: int = 1
     gemini_max_output_tokens: int = 4096
     gemini_max_retries: int = 0
-    gemini_timeout_seconds: float = 90.0
+    gemini_timeout_seconds: float = 180.0
 
     # Client/IP rate limiting
     client_analyses_per_minute: int = 3
@@ -183,7 +184,7 @@ def validate_gemini_configuration(settings: Settings) -> tuple[bool, str]:
     if not model_name:
         return (
             False,
-            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-3.8-flash).",
+            "GEMINI_MODEL is not configured on the server. Set GEMINI_MODEL (for example, gemini-3.5-flash-lite).",
         )
 
     normalized = model_name.removeprefix("models/")

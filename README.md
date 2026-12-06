@@ -83,13 +83,21 @@ In `backend/app/intelligence/evidence.py`, BriefReady treats model-proposed quot
 
 ---
 
-## 9. System Architecture
+## 9. System Architecture & Live Production Topology
+
+### Live Production Stack
+- **Frontend (Vercel):** [`https://brief-ready-indol.vercel.app`](https://brief-ready-indol.vercel.app) (`frontend/`), configured with `NEXT_PUBLIC_API_BASE_URL` pointing to the active Oregon backend and `NEXT_PUBLIC_TURNSTILE_SITE_KEY`.
+- **Active Production Backend (Render Free Web Service — Oregon / US West):** Service `briefready-api-oregon` at [`https://briefready-j8gb.onrender.com`](https://briefready-j8gb.onrender.com), managed separately in the Render Dashboard (`GEMINI_MODEL=gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`).
+- **Original Legacy Backend (Retained — Render Free Web Service — Singapore):** Service `briefready-api` at [`https://briefready-api-n3c9.onrender.com`](https://briefready-api-n3c9.onrender.com), matching the checked-in `render.yaml` Blueprint (retained as the original service; not deleted or rewritten).
+- **Distributed State & Bot Protection:** Upstash Redis (`upstash-redis`, `upstash-ratelimit`) for atomic rate limits, global daily/per-minute Gemini quotas, concurrency leases, and Turnstile token replay protection; Cloudflare Turnstile (`TURNSTILE_ENABLED=true`) on live `/api/analyze` requests.
+
+### Processing Pipeline
 
 ```mermaid
 flowchart LR
-    User["User Browser (Next.js App Router)"] -->|"POST /api/analyze or /api/analyze/demo"| API["FastAPI Router (app/api/routes.py)"]
-    API -->|"Live Request"| Orch["Analysis Pipeline (app/services/analyzer.py)"]
-    Orch -->|"Structured Extraction"| Gemini["Google Gemini API (google-genai)"]
+    User["User Browser (Next.js on Vercel)"] -->|"POST /api/analyze (Turnstile + Ack) or /api/analyze/demo"| Guard["Middleware & Guards (Body Size, CF-Connecting-IP, Rate Limit, Turnstile, Redis Quota)"]
+    Guard -->|"Protected Request"| Orch["Analysis Pipeline (app/services/analyzer.py)"]
+    Orch -->|"JSON Structured Output (ThinkingLevel.LOW, 180s timeout)"| Gemini["Google Gemini API (google-genai)"]
     Gemini -->|"Pydantic-Validated JSON"| Ev["Evidence Verification (evidence.py)"]
     Ev --> Amb["Ambiguity NLP (ambiguity.py)"]
     Ev --> Miss["Domain Checklists (missing_info.py)"]
@@ -108,8 +116,8 @@ flowchart LR
 
 - **Frontend:** Next.js 15 (App Router), React 19, TypeScript (strict mode), Tailwind CSS, Lucide icons, Vitest, React Testing Library, Playwright.
 - **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`, `python-dotenv`, HTTPX, Pytest.
-- **AI & NLP:** Google Gemini API via the official `google-genai` Python SDK (`GEMINI_MODEL` configured via environment variable) + deterministic Python NLP/regex validation.
-- **Deployment Configs:** Vercel (`frontend/vercel.json`) and Render (`render.yaml`).
+- **AI & NLP:** Google Gemini API via the official `google-genai` Python SDK (`GEMINI_MODEL=gemini-3.5-flash-lite` recommended in production, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`, `max_output_tokens=4096`, structured JSON schema `LLMExtractionOutput`, `temperature=0.1`, `GEMINI_MAX_RETRIES=0`, SDK `attempts=1`, `tools=None`) + deterministic Python Pydantic validation & NLP/regex verification.
+- **Deployment Targets:** Vercel (`frontend/vercel.json`) for the frontend and Render (Oregon dashboard service `briefready-api-oregon` active; Singapore `render.yaml` Blueprint `briefready-api` retained as original service).
 
 ---
 
@@ -199,12 +207,13 @@ Edit `D:\Project\BriefReady\backend\.env` and supply your Gemini API key and mod
 ```env
 APP_ENV=development
 GEMINI_API_KEY=<your_google_gemini_api_key>
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_DAILY_CALL_LIMIT=10
 GEMINI_CALLS_PER_MINUTE=2
 GEMINI_MAX_CONCURRENT_CALLS=1
 GEMINI_MAX_OUTPUT_TOKENS=4096
 GEMINI_MAX_RETRIES=0
+GEMINI_TIMEOUT_SECONDS=180.0
 CLIENT_ANALYSES_PER_MINUTE=3
 CLIENT_ANALYSES_PER_DAY=10
 FRONTEND_ORIGIN=http://localhost:3000
@@ -280,7 +289,7 @@ npm run test:e2e
 
 | Check | Status | Notes |
 | :--- | :--- | :--- |
-| Backend unit, API, security & 32-scenario evaluation suite (`pytest -v`) | **Passed (46/46)** | Executed in `D:\project_env` (`Python 3.12.15`); uses mocked Gemini/Upstash/Siteverify without requiring live credentials |
+| Backend unit, API, security & 32-scenario evaluation suite (`pytest -v`) | **Passed (47/47)** | Executed in `D:\project_env` (`Python 3.12.15`); uses mocked Gemini/Upstash/Siteverify without requiring live credentials |
 | Python dependency & security checks (`pip check`, `pip-audit`) | **Passed** | Zero broken requirements and zero known vulnerabilities across BriefReady's dependency closure |
 | FastAPI server smoke test (`uvicorn`) | **Passed** | Verified `GET /health` (200), `GET /api/samples` (200), `POST /api/analyze/demo` (200), and `POST /api/brief/rebuild` (200) |
 | Frontend install & security audit (`npm ci`, `npm audit`, `npm audit --omit=dev`) | **Passed (0 vulns)** | Verified with Node.js `v24.10.0` / `npm 11.6.1`; includes `postcss@^8.5.34` override & `vitest@4.1.12` |
@@ -288,7 +297,7 @@ npm run test:e2e
 | Frontend unit & component suite (`npm test` / Vitest 4.1.12) | **Passed (5/5)** | Includes privacy acknowledgement, Turnstile, `429` Retry-After, and brief editing tests |
 | Next.js production build (`npm run build`) | **Passed** | Built Next.js `15.5.29` static/App Router routes cleanly |
 | Playwright E2E browser suite (`npm run test:e2e`) | **Passed (1/1)** | Executed in Chromium across all 8 screens (desktop & mobile) against live FastAPI + Next.js using Sample Demo Mode |
-| Live Google Gemini, Upstash Redis & Cloudflare Turnstile | **Not yet tested** | Owner credentials (`GEMINI_API_KEY`, `UPSTASH_REDIS_*`, `TURNSTILE_SECRET_KEY`) are not yet configured locally |
+| Production Deployment (Vercel + Render Oregon + Live Gemini) | **Verified** | Live Gemini (`gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, `180s` timeout), Upstash Redis, and Cloudflare Turnstile verified via `https://brief-ready-indol.vercel.app` -> `https://briefready-j8gb.onrender.com` |
 
 ---
 
@@ -321,7 +330,7 @@ Full planned responsibility breakdown is maintained in [docs/contributions.md](d
 - `eslint` / `eslint-config-next` are not listed in `frontend/package.json` `devDependencies`, so `npm run lint` is not yet enforced independently (`next build` still runs Next.js type/lint validation).
 
 ### Future Roadmap
-- Live end-to-end verification against configured Gemini API credentials (`GEMINI_API_KEY` + `GEMINI_MODEL`).
+- Automated ESLint enforcement in frontend development dependencies.
 - Optional export templates (JSON scoping export, structured client sign-off diff view).
 - Expanded domain checklists and configurable rule sets.
 

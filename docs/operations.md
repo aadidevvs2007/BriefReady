@@ -11,10 +11,10 @@
 
 ## 2. Owner-Only Usage Monitoring (`GET /api/admin/usage`)
 
-Query today's (UTC) aggregated operational metrics using the `X-Admin-Token` header:
+Query today's (UTC) aggregated operational metrics on the active Oregon backend (`https://briefready-j8gb.onrender.com`) using the `X-Admin-Token` header:
 
 ```powershell
-Invoke-RestMethod -Uri "https://<your-render-service>.onrender.com/api/admin/usage" -Headers @{ "X-Admin-Token" = "<your_ADMIN_USAGE_TOKEN>" }
+Invoke-RestMethod -Uri "https://briefready-j8gb.onrender.com/api/admin/usage" -Headers @{ "X-Admin-Token" = "<your_ADMIN_USAGE_TOKEN>" }
 ```
 
 **Security guarantees:**
