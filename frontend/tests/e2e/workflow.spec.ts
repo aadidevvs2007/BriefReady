@@ -19,7 +19,7 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     ).toBeVisible();
 
     // 2. Request Workspace -> Load Sample 3 (Contradictions) & run Sample Demo
-    await page.getByRole("link", { name: /Analyse a Project Request/i }).click();
+    await page.getByRole("link", { name: /Start a Project/i }).first().click();
     await expect(page).toHaveURL(/\/workspace/);
     await expect(page.getByText(/Gemini Key Unset|Gemini Ready/i)).toBeVisible();
 
@@ -274,18 +274,28 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
       });
     });
 
-    // Desktop homepage cold-start: content stays visible during connecting -> degraded -> ready
+    // Desktop startup gate from sleeping API -> connecting -> degraded -> ready -> auto transition to /
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
+    await expect(page.getByText("Preparing BriefReady")).toBeVisible();
+    await expect(
+      page.getByText("From client requests to clearly defined project scope.")
+    ).toBeVisible();
+    await expect(page.getByText("Initialising BriefReady.")).toBeVisible();
+
+    // Auto transitions smoothly to homepage once /health + /ready recover (zero duplicate polling/POSTs)
     await expect(
       page.getByText("Understand the request before building the project.")
-    ).toBeVisible();
-    await expect(page.getByText("Waking up BriefReady")).toBeVisible();
+    ).toBeVisible({ timeout: 12000 });
+    await expect(page.getByTestId("startup-screen")).toHaveCount(0, {
+      timeout: 5000,
+    });
 
-    // Navigate immediately to workspace while connecting/degraded and verify actions stay disabled while typing works
-    await page.getByRole("link", { name: /Analyse a Project Request/i }).click();
-    await expect(page).toHaveURL(/\/workspace/);
+    // Try an Example links directly to /workspace with Sample 1 preloaded
+    await page.getByRole("link", { name: /Try an Example/i }).first().click();
+    await expect(page).toHaveURL(/\/workspace\?sample=sample-vague-ecommerce/);
     const textarea = page.getByLabel(/Original Client Message/i);
+    await expect(textarea).toHaveValue(/modern e-commerce website/i);
     await textarea.fill("Preserve this request across connection checks.");
     await expect(textarea).toHaveValue(
       "Preserve this request across connection checks."
@@ -301,20 +311,11 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
         /Your project request will be processed using the Google Gemini API/i
       )
       .check();
-    // Until /ready succeeds, analysis button remains disabled even with valid input & privacy checked
-    await expect(analyzeBtn).toBeDisabled();
-    await expect(page.getByTestId("backend-not-ready-hint")).toBeVisible();
-
-    // Once polling recovers to Ready, button re-enables cleanly with entered text preserved & zero automatic POSTs
-    await expect(page.getByText("You're connected!")).toBeVisible({
-      timeout: 12000,
-    });
+    await expect(page.getByText("You're connected!")).toBeVisible();
     await expect(analyzeBtn).toBeEnabled();
-    await expect(textarea).toHaveValue(
-      "Preserve this request across connection checks."
-    );
     expect(postRequests).toEqual([]);
 
+    // Mobile responsive presentation check (390px)
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileOverflow = await page.evaluate(
       () =>
@@ -322,6 +323,87 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
         document.documentElement.clientWidth
     );
     expect(mobileOverflow).toBe(false);
+    await page.goto("/");
+    await expect(
+      page.getByText("Understand the request before building the project.")
+    ).toBeVisible();
+    const homeMobileOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth
+    );
+    expect(homeMobileOverflow).toBe(false);
     expect(pageErrors).toEqual([]);
+  });
+
+  test("preserves direct deep link navigation to /workspace across sleeping backend wake-up and gates POST until ready", async ({
+    page,
+  }) => {
+    const postRequests: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST") postRequests.push(req.url());
+    });
+
+    let healthChecks = 0;
+    await page.route("**/health", async (route) => {
+      healthChecks += 1;
+      if (healthChecks === 1) {
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "ok",
+          service: "BriefReady API",
+          version: "0.2.0",
+          app_env: "production",
+          gemini_configured: true,
+          gemini_model: "gemini-3.5-flash-lite",
+          config_message: null,
+        }),
+      });
+    });
+
+    let readyChecks = 0;
+    await page.route("**/ready", async (route) => {
+      readyChecks += 1;
+      if (readyChecks === 1) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ready: false,
+            app_env: "production",
+            checks: { gemini_configured: true, redis_reachable: false },
+            issues: ["Booting quota coordinator."],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ready: true,
+          app_env: "production",
+          checks: { gemini_configured: true, redis_reachable: true },
+          issues: [],
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace");
+    await expect(page.getByText("Preparing BriefReady")).toBeVisible();
+
+    // After recovery, deep link lands directly on /workspace instead of redirecting to /
+    await expect(page).toHaveURL(/\/workspace/);
+    await expect(page.getByText("Project Request Workspace")).toBeVisible({
+      timeout: 12000,
+    });
+    await expect(page.getByText("You're connected!")).toBeVisible();
+    expect(postRequests).toEqual([]);
   });
 });

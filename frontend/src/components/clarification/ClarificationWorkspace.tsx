@@ -16,7 +16,9 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { Textarea } from "@/components/ui/textarea";
+import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
 
 function priorityVariant(priority: "HIGH" | "MEDIUM" | "LOW") {
   if (priority === "HIGH") return "missing";
@@ -69,50 +71,91 @@ export function ClarificationWorkspace() {
     await copyText(formatted, "questions");
   };
 
+  const unansweredCount = analysis.clarification_questions.filter((q) => {
+    const st = clarificationResponses[q.id];
+    return !st?.confirmedByClient && !(st?.clientResponseDraft ?? "").trim();
+  }).length;
+  const preparedDraftCount = analysis.clarification_questions.filter((q) => {
+    const st = clarificationResponses[q.id];
+    return !st?.confirmedByClient && (st?.clientResponseDraft ?? "").trim().length > 0;
+  }).length;
+  const confirmedCount = analysis.clarification_questions.filter(
+    (q) => clarificationResponses[q.id]?.confirmedByClient
+  ).length;
+
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Client Clarification Workspace
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Review prioritised questions, draft private developer notes, and
-            explicitly record client-confirmed responses before updating the
-            working brief.
-          </p>
-        </div>
+      <WorkflowStageHeader
+        stage={2}
+        title="Client Clarification Workspace"
+        description="Review prioritised client questions, distinguish unanswered items from prepared drafts, copy formatted questions cleanly, and record explicit client confirmations."
+        provenance={["ai_question", "human_confirmed"]}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCopyQuestions}
+            >
+              {copiedKey === "questions" ? (
+                <>
+                  <Check className="h-4 w-4 text-emerald-600" />
+                  <span>Copied Questions</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-4 w-4" />
+                  <span>Copy Client Questions</span>
+                </>
+              )}
+            </Button>
+            <Link href="/decisions">
+              <Button type="button" variant="outline">
+                Decision Ledger
+              </Button>
+            </Link>
+            <Link href="/brief">
+              <Button className="gap-1.5">
+                <span>Review Project Brief</span>
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleCopyQuestions}
-          >
-            {copiedKey === "questions" ? (
-              <>
-                <Check className="h-4 w-4 text-emerald-600" />
-                <span>Copied Questions</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-4 w-4" />
-                <span>Copy Client Questions</span>
-              </>
-            )}
-          </Button>
-          <Link href="/decisions">
-            <Button type="button" variant="outline">
-              Decision Ledger
-            </Button>
-          </Link>
-          <Link href="/brief">
-            <Button className="gap-1.5">
-              <span>Review Project Brief</span>
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-          </Link>
-        </div>
+      {/* Status Distinction Strip */}
+      <div className="mb-5 grid grid-cols-3 gap-3">
+        <Card className="border-amber-200 bg-amber-50/40">
+          <CardContent className="py-3">
+            <p className="text-xs font-medium text-amber-800">
+              Unanswered Questions
+            </p>
+            <p className="mt-0.5 text-xl font-bold text-amber-950">
+              {unansweredCount}
+            </p>
+          </CardContent>
+        </Card>
+        <Card className="border-indigo-200 bg-indigo-50/40">
+          <CardContent className="py-3">
+            <p className="text-xs font-medium text-indigo-800">
+              Prepared / Drafted
+            </p>
+            <p className="mt-0.5 text-xl font-bold text-indigo-950">
+              {preparedDraftCount}
+            </p>
+          </CardContent>
+        </Card>
+        <Card className="border-emerald-200 bg-emerald-50/40">
+          <CardContent className="py-3">
+            <p className="text-xs font-medium text-emerald-800">
+              Human Confirmed
+            </p>
+            <p className="mt-0.5 text-xl font-bold text-emerald-950">
+              {confirmedCount}
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
       <Alert variant="info" className="mb-6">
@@ -159,6 +202,7 @@ export function ClarificationWorkspace() {
                         <Badge variant={priorityVariant(q.priority)}>
                           {q.priority} Priority
                         </Badge>
+                        <IntelligenceLabel kind="ai_question" />
                         {q.related_decision_id && (
                           <Badge variant="neutral">
                             Decision: {q.related_decision_id}
@@ -169,10 +213,17 @@ export function ClarificationWorkspace() {
                             {rid}
                           </Badge>
                         ))}
-                        {state.confirmedByClient && (
-                          <Badge variant="confirmed">
-                            Confirmed by Client
-                          </Badge>
+                        {state.confirmedByClient ? (
+                          <>
+                            <Badge variant="confirmed">
+                              Confirmed by Client
+                            </Badge>
+                            <IntelligenceLabel kind="human_confirmed" />
+                          </>
+                        ) : state.clientResponseDraft.trim() ? (
+                          <Badge variant="indigo">Response Drafted</Badge>
+                        ) : (
+                          <Badge variant="unclear">Unanswered</Badge>
                         )}
                       </div>
                       <CardTitle className="text-base">{q.question}</CardTitle>
@@ -188,7 +239,8 @@ export function ClarificationWorkspace() {
                   {q.suggested_options.length > 0 && (
                     <div>
                       <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Suggested Answer Options (Optional — click to draft)
+                        AI Suggested Options — Client Confirmation Required (click
+                        to draft)
                       </p>
                       <div className="flex flex-wrap gap-2">
                         {q.suggested_options.map((option) => {

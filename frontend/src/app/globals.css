@@ -16,3 +16,27 @@
     background-color: #ffffff;
   }
 }
+
+@keyframes briefready-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(40%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.animate-briefready-indeterminate {
+  animation: briefready-indeterminate 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-briefready-indeterminate {
+    animation: none;
+    transform: translateX(0);
+    width: 100%;
+  }
+}

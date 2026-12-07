@@ -16,6 +16,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
 
 function severityBadgeVariant(severity: RiskSeverity) {
   if (severity === "HIGH") return "missing";
@@ -91,37 +92,29 @@ export function RiskReadinessView() {
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      {/* Page Header */}
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Scope Risk &amp; Readiness Analysis
-            </h1>
-            <Badge variant="indigo">{analysis.project_type}</Badge>
-          </div>
-          <p className="mt-1 text-sm text-slate-600">
-            Deterministic readiness evaluation derived from verified scope
-            clarity, confirmed Decision Ledger items, dependency resolution, and
-            delivery definition.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/decisions">
-            <Button variant="outline" size="sm" className="gap-1.5">
-              <Scale className="h-3.5 w-3.5" />
-              <span>Decision Ledger ({decisionLedger.length})</span>
-            </Button>
-          </Link>
-          <Link href="/brief">
-            <Button size="sm" className="gap-1.5">
-              <span>Editable Project Brief</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
-        </div>
-      </div>
+      <WorkflowStageHeader
+        stage={4}
+        title="Scope Risk & Readiness Analysis"
+        description="Deterministic 0–100 assessment of scope completeness across four weighted dimensions, open blockers, and Decision Ledger items. Measures scope completeness—never project success probability, and uses deterministic application logic with zero Gemini calls."
+        badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
+        provenance={["deterministic_scope"]}
+        actions={
+          <>
+            <Link href="/decisions">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <Scale className="h-3.5 w-3.5" />
+                <span>Decision Ledger ({decisionLedger.length})</span>
+              </Button>
+            </Link>
+            <Link href="/brief">
+              <Button size="sm" className="gap-1.5">
+                <span>Editable Project Brief</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
+          </>
+        }
+      />
 
       {/* Critical Blocker Cap Banner */}
       {readinessAssessment.blocker_cap_applied &&
