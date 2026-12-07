@@ -77,9 +77,9 @@ export function LandingView() {
                 Extract &amp; Verify Evidence
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Paste the original chat message or email. Gemini extracts
-                candidate requirements, and our backend verifies every quotation
-                character-for-character against your submitted text.
+                Paste an original client message or email. Gemini identifies
+                candidate requirements, and BriefReady verifies the extracted
+                evidence against the original wording.
               </p>
             </CardContent>
           </Card>
@@ -93,12 +93,13 @@ export function LandingView() {
                 Step 2
               </p>
               <h3 className="mt-1 text-base font-semibold text-slate-900">
-                Expose Gaps &amp; Conflicts
+                Expose Gaps &amp; Assess Scope Readiness
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Deterministic NLP checks highlight vague terms, domain-specific
-                missing decisions, requirement dependencies, and potential
-                contradictions—prioritised by High, Medium, and Low impact.
+                BriefReady identifies unclear requirements, missing decisions,
+                dependencies, contradictions, and potential risks, then uses the
+                Scope Risk &amp; Readiness Meter to assess how complete the
+                project scope is.
               </p>
             </CardContent>
           </Card>
@@ -112,13 +113,12 @@ export function LandingView() {
                 Step 3
               </p>
               <h3 className="mt-1 text-base font-semibold text-slate-900">
-                Clarify &amp; Export Brief
+                Clarify, Track Decisions &amp; Export Brief
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Send targeted clarification questions, log explicit client
-                confirmations separately from developer notes, and export a
-                clean project brief where unconfirmed items stay marked{" "}
-                <em>To be confirmed</em>.
+                Prepare clarification questions, track actual client decisions
+                through stages in the Decision Ledger until confirmed, rejected,
+                or deferred, and produce an editable project brief.
               </p>
             </CardContent>
           </Card>
