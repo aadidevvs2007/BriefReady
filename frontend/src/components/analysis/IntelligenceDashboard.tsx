@@ -18,6 +18,8 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
+import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
 import type { ClassificationStatus, Requirement } from "@/types/analysis";
 
 type DashboardTab =
@@ -87,6 +89,12 @@ function RequirementCard({
             <Badge variant="neutral">{req.category}</Badge>
             {req.priority && <Badge variant="indigo">{req.priority}</Badge>}
             <Badge variant={statusBadge(req.status)}>{req.status}</Badge>
+            {req.evidence_verified && (
+              <IntelligenceLabel kind="evidence_verified" />
+            )}
+            {req.manually_reviewed && req.status === "CONFIRMED" && (
+              <IntelligenceLabel kind="human_confirmed" />
+            )}
             {req.manually_reviewed && (
               <Badge variant="indigo">Reviewed</Badge>
             )}
@@ -287,47 +295,45 @@ export function IntelligenceDashboard() {
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-      {/* Top header & mode warning */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Intelligence Dashboard
-            </h1>
-            <Badge variant="indigo">{analysis.project_type}</Badge>
-          </div>
-          <p className="mt-1 text-sm text-slate-600">
-            {analysis.project_summary}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/decisions">
-            <Button variant="outline" size="sm">
-              Decision Ledger ({decisionLedger.length})
-            </Button>
-          </Link>
-          <Link href="/readiness">
-            <Button variant="outline" size="sm">
-              Readiness:{" "}
-              {readinessAssessment
-                ? `${readinessAssessment.overall_score}/100`
-                : "—"}
-            </Button>
-          </Link>
-          <Link href="/clarifications">
-            <Button variant="outline" size="sm">
-              Clarification Questions ({analysis.clarification_questions.length})
-            </Button>
-          </Link>
-          <Link href="/brief">
-            <Button size="sm" className="gap-1.5">
-              <span>Editable Project Brief</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
-        </div>
-      </div>
+      <WorkflowStageHeader
+        stage={1}
+        title="Intelligence Dashboard"
+        description={analysis.project_summary}
+        badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
+        provenance={
+          analysis.mode === "live_gemini"
+            ? ["gemini_analysis", "evidence_verified", "deterministic_scope"]
+            : ["evidence_verified", "deterministic_scope"]
+        }
+        actions={
+          <>
+            <Link href="/decisions">
+              <Button variant="outline" size="sm">
+                Decision Ledger ({decisionLedger.length})
+              </Button>
+            </Link>
+            <Link href="/readiness">
+              <Button variant="outline" size="sm">
+                Readiness:{" "}
+                {readinessAssessment
+                  ? `${readinessAssessment.overall_score}/100`
+                  : "—"}
+              </Button>
+            </Link>
+            <Link href="/clarifications">
+              <Button variant="outline" size="sm">
+                Clarification Questions ({analysis.clarification_questions.length})
+              </Button>
+            </Link>
+            <Link href="/brief">
+              <Button size="sm" className="gap-1.5">
+                <span>Editable Project Brief</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
+          </>
+        }
+      />
 
       {analysis.analysis_warnings.length > 0 && (
         <Alert variant="warning" className="mb-5 space-y-1">

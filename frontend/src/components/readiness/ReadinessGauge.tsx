@@ -60,10 +60,10 @@ export function ReadinessGauge({
   const circumference = Math.PI * radius;
   const dashOffset = circumference * (1 - clamped / 100);
 
-  // Needle endpoint angle from pi (left = 0) to 0 (right = 100)
+  // Active indicator coordinates on the outer arc (keeps center score clear)
   const angleRad = Math.PI * (1 - clamped / 100);
-  const needleX = cx + (radius - 14) * Math.cos(angleRad);
-  const needleY = cy - (radius - 14) * Math.sin(angleRad);
+  const knobX = cx + radius * Math.cos(angleRad);
+  const knobY = cy - radius * Math.sin(angleRad);
 
   const colors = gaugeColorForClassification(classification);
 
@@ -119,18 +119,16 @@ export function ReadinessGauge({
           }}
         />
 
-        {/* Smooth needle pointer */}
-        <line
-          x1={cx}
-          y1={cy}
-          x2={needleX}
-          y2={needleY}
-          stroke="#0f172a"
-          strokeWidth="2.5"
-          strokeLinecap="round"
+        {/* Arc endpoint indicator ring (keeps score readout crisp and unobstructed) */}
+        <circle
+          cx={knobX}
+          cy={knobY}
+          r="7"
+          fill="#ffffff"
+          stroke={colors.stroke}
+          strokeWidth="3.5"
           style={{ transition: "all 600ms cubic-bezier(0.22, 1, 0.36, 1)" }}
         />
-        <circle cx={cx} cy={cy} r="5.5" fill="#0f172a" />
 
         {/* Scale endpoint labels */}
         <text

@@ -79,6 +79,8 @@ interface AnalysisContextValue {
   backendReadiness: BackendReadiness | null;
   connectionState: BackendConnectionState;
   statusDetail: string | null;
+  attemptCount: number;
+  workspacePrepared: boolean;
   retryConnection: () => void;
   refreshHealth: () => Promise<void>;
   privacyAcknowledged: boolean;
@@ -198,11 +200,24 @@ function localComputeCounts(
   };
 }
 
-export function AnalysisProvider({ children }: { children: React.ReactNode }) {
+export interface AnalysisProviderWakeupOptions {
+  pollIntervalMs?: number;
+  maxWaitMs?: number;
+  requestTimeoutMs?: number;
+}
+
+export function AnalysisProvider({
+  children,
+  wakeupOptions,
+}: {
+  children: React.ReactNode;
+  wakeupOptions?: AnalysisProviderWakeupOptions;
+}) {
   const [originalRequest, setOriginalRequest] = useState("");
   const [optionalProjectType, setOptionalProjectType] = useState("");
   const [samples, setSamples] =
     useState<SampleRequestPreset[]>(ILLUSTRATIVE_SAMPLES);
+  const [workspacePrepared, setWorkspacePrepared] = useState(false);
   const samplesFetchedRef = useRef(false);
 
   const loadSamplesOnce = useCallback(() => {
@@ -214,6 +229,9 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {
         samplesFetchedRef.current = false;
+      })
+      .finally(() => {
+        setWorkspacePrepared(true);
       });
   }, []);
 
@@ -222,10 +240,14 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     backendHealth,
     backendReadiness,
     statusDetail,
+    attemptCount,
     retryConnection,
     refreshHealthNow: refreshHealth,
   } = useBackendWakeup({
     onHealthReady: loadSamplesOnce,
+    pollIntervalMs: wakeupOptions?.pollIntervalMs,
+    maxWaitMs: wakeupOptions?.maxWaitMs,
+    requestTimeoutMs: wakeupOptions?.requestTimeoutMs,
   });
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
@@ -1043,6 +1065,8 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       backendReadiness,
       connectionState,
       statusDetail,
+      attemptCount,
+      workspacePrepared,
       retryConnection,
       refreshHealth,
       privacyAcknowledged,
@@ -1101,6 +1125,8 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
       backendReadiness,
       connectionState,
       statusDetail,
+      attemptCount,
+      workspacePrepared,
       retryConnection,
       refreshHealth,
       privacyAcknowledged,

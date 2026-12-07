@@ -180,13 +180,29 @@ describe("BriefReady Frontend Workflows", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders landing page with CTA link to workspace and disclosure", () => {
+  it("renders landing page with CTA links to workspace, 5-stage overview, and disclosure", () => {
     render(<LandingView />);
     expect(
       screen.getByText("Understand the request before building the project.")
     ).toBeInTheDocument();
-    const cta = screen.getByRole("link", { name: /Analyse a Project Request/i });
-    expect(cta).toHaveAttribute("href", "/workspace");
+    const primaryCtas = screen.getAllByRole("link", {
+      name: /Start a Project/i,
+    });
+    expect(primaryCtas.length).toBeGreaterThanOrEqual(1);
+    expect(primaryCtas[0]).toHaveAttribute("href", "/workspace");
+    const exampleCtas = screen.getAllByRole("link", {
+      name: /Try an Example/i,
+    });
+    expect(exampleCtas.length).toBeGreaterThanOrEqual(1);
+    expect(exampleCtas[0]).toHaveAttribute(
+      "href",
+      "/workspace?sample=sample-vague-ecommerce"
+    );
+    expect(screen.getByText("BriefReady Intelligence")).toBeInTheDocument();
+    expect(screen.getAllByText("Decision Ledger").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByText("Scope Risk & Readiness Meter")
+    ).toBeInTheDocument();
     expect(screen.getByText(/Google Gemini API/i)).toBeInTheDocument();
   });
 

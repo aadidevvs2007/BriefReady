@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -11,6 +12,7 @@ import {
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
 import { BackendConnectionStatus } from "@/components/status/BackendConnectionStatus";
+import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -67,6 +69,20 @@ export function RequestWorkspace() {
   );
 
   const isBackendReady = connectionState === "ready";
+  const appliedQuerySampleRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sampleParam = new URLSearchParams(window.location.search).get(
+      "sample"
+    );
+    if (!sampleParam || appliedQuerySampleRef.current === sampleParam) return;
+    const matched = samples.find((s) => s.id === sampleParam);
+    if (matched) {
+      appliedQuerySampleRef.current = sampleParam;
+      loadSamplePreset(matched);
+    }
+  }, [samples, loadSamplePreset]);
 
   const handleAnalyze = async () => {
     const ok = await runLiveAnalysis();
@@ -84,16 +100,22 @@ export function RequestWorkspace() {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-      <div className="mb-6 space-y-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Project Request Workspace
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Paste the client&apos;s raw email, chat message, or brief. Your
-            original wording is preserved verbatim for evidence verification.
-          </p>
-        </div>
+      <WorkflowStageHeader
+        stage={1}
+        title="Project Request Workspace"
+        description="Paste the client's raw email, chat message, or brief—or pick an illustrative sample below. Your original wording is preserved verbatim for character-offset evidence verification."
+        provenance={["gemini_analysis", "evidence_verified"]}
+        badges={
+          <Badge variant={isBackendReady ? "confirmed" : "neutral"}>
+            {isBackendReady
+              ? "Ready for Analysis"
+              : connectionState === "error"
+              ? "Server Unavailable"
+              : "Connecting to Server"}
+          </Badge>
+        }
+      />
+      <div className="mb-6">
         <BackendConnectionStatus compact />
       </div>
 

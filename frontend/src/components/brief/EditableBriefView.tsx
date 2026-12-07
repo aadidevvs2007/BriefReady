@@ -21,7 +21,9 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { Textarea } from "@/components/ui/textarea";
+import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
 import type { GeneratedBrief } from "@/types/analysis";
 
 type ListBriefField = Exclude<keyof GeneratedBrief, "project_overview">;
@@ -31,19 +33,24 @@ function EditableListSection({
   subtitle,
   items,
   onChange,
+  manuallyEdited = false,
   accentClass = "",
 }: {
   title: string;
   subtitle?: string;
   items: string[];
   onChange: (next: string[]) => void;
+  manuallyEdited?: boolean;
   accentClass?: string;
 }) {
   const value = items.join("\n");
   return (
     <Card className={accentClass}>
       <CardHeader className="py-4">
-        <CardTitle>{title}</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>{title}</CardTitle>
+          {manuallyEdited && <IntelligenceLabel kind="manually_edited" />}
+        </div>
         {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
       </CardHeader>
       <CardContent>
@@ -72,6 +79,7 @@ export function EditableBriefView() {
     clarificationResponses,
     decisionLedger,
     readinessAssessment,
+    editedBriefFields,
     briefMergeConflicts,
     resolveBriefConflict,
   } = useAnalysis();
@@ -148,83 +156,78 @@ export function EditableBriefView() {
     updateBriefField(field, next);
   };
 
+  const completedChecklistCount = checklist.filter((item) => item.completed).length;
+  const confirmedDeliverablesCount = checklist.filter((item) => item.confirmed).length;
+
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-      {/* Toolbar */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Editable Project Brief
-            </h1>
-            <Badge variant="indigo">{analysis.project_type}</Badge>
+      <WorkflowStageHeader
+        stage={5}
+        title="Editable Project Brief"
+        description="Confirmed items reflect verified client scope, while unresolved items stay clearly marked To be confirmed. Manual section edits and checklist deletions persist safely across rebuilds."
+        badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
+        provenance={["human_confirmed", "manually_edited"]}
+        actions={
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <Button type="button" variant="outline" size="sm" onClick={handleCopyFullBrief}>
+              {copiedKey === "brief" ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Brief Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy Full Brief</span>
+                </>
+              )}
+            </Button>
+
+            <Button type="button" variant="outline" size="sm" onClick={handleCopyQuestions}>
+              {copiedKey === "questions" ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Questions Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy Questions</span>
+                </>
+              )}
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => handleDownload("markdown")}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>.md</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => handleDownload("text")}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>.txt</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => window.print()}
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print / Save PDF</span>
+            </Button>
           </div>
-          <p className="mt-1 text-sm text-slate-600">
-            Confirmed items reflect verified scope. Unresolved items remain
-            marked <em>To be confirmed</em>. Editing does not overwrite your
-            original analysis.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={handleCopyFullBrief}>
-            {copiedKey === "brief" ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Brief Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" />
-                <span>Copy Full Brief</span>
-              </>
-            )}
-          </Button>
-
-          <Button type="button" variant="outline" size="sm" onClick={handleCopyQuestions}>
-            {copiedKey === "questions" ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Questions Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" />
-                <span>Copy Questions</span>
-              </>
-            )}
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => handleDownload("markdown")}
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>.md</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => handleDownload("text")}
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>.txt</span>
-          </Button>
-
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => window.print()}
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Print / Save PDF</span>
-          </Button>
-        </div>
-      </div>
+        }
+      />
 
       {readinessAssessment && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs sm:text-sm shadow-sm">
@@ -309,7 +312,12 @@ export function EditableBriefView() {
         {/* 1. Project Overview */}
         <Card>
           <CardHeader className="py-4">
-            <CardTitle>1. Project Overview</CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>1. Project Overview</CardTitle>
+              {editedBriefFields.project_overview && (
+                <IntelligenceLabel kind="manually_edited" />
+              )}
+            </div>
           </CardHeader>
           <CardContent>
             <Textarea
@@ -328,6 +336,7 @@ export function EditableBriefView() {
           title="2. Project Objectives"
           items={editableBrief.project_objectives}
           onChange={updateListField("project_objectives")}
+          manuallyEdited={Boolean(editedBriefFields.project_objectives)}
         />
 
         {/* 3. Confirmed Requirements */}
@@ -336,6 +345,7 @@ export function EditableBriefView() {
           subtitle="Only evidence-verified or explicitly client-confirmed scope items."
           items={editableBrief.confirmed_requirements}
           onChange={updateListField("confirmed_requirements")}
+          manuallyEdited={Boolean(editedBriefFields.confirmed_requirements)}
           accentClass="border-emerald-200"
         />
 
@@ -344,6 +354,7 @@ export function EditableBriefView() {
           title="4. Confirmed Deliverables"
           items={editableBrief.confirmed_deliverables}
           onChange={updateListField("confirmed_deliverables")}
+          manuallyEdited={Boolean(editedBriefFields.confirmed_deliverables)}
         />
 
         {/* 5. Functional Features */}
@@ -351,6 +362,7 @@ export function EditableBriefView() {
           title="5. Functional Features"
           items={editableBrief.functional_features}
           onChange={updateListField("functional_features")}
+          manuallyEdited={Boolean(editedBriefFields.functional_features)}
         />
 
         {/* 6. Constraints and Deadlines */}
@@ -358,6 +370,7 @@ export function EditableBriefView() {
           title="6. Constraints and Deadlines"
           items={editableBrief.constraints_and_deadlines}
           onChange={updateListField("constraints_and_deadlines")}
+          manuallyEdited={Boolean(editedBriefFields.constraints_and_deadlines)}
         />
 
         {/* 7. Responsibilities */}
@@ -365,6 +378,7 @@ export function EditableBriefView() {
           title="7. Responsibilities"
           items={editableBrief.responsibilities}
           onChange={updateListField("responsibilities")}
+          manuallyEdited={Boolean(editedBriefFields.responsibilities)}
         />
 
         {/* 8. Outstanding Decisions */}
@@ -373,16 +387,37 @@ export function EditableBriefView() {
           subtitle="Unclear or missing decisions requiring client sign-off."
           items={editableBrief.outstanding_decisions}
           onChange={updateListField("outstanding_decisions")}
+          manuallyEdited={Boolean(editedBriefFields.outstanding_decisions)}
           accentClass="border-amber-200"
         />
 
         {/* 9. Deliverables Checklist */}
         <Card>
           <CardHeader className="py-4">
-            <CardTitle>9. Deliverables Checklist</CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>9. Deliverables Checklist</CardTitle>
+              {checklist.length > 0 && (
+                <Badge variant="neutral">
+                  {completedChecklistCount}/{checklist.length} completed ·{" "}
+                  {confirmedDeliverablesCount} scope-confirmed
+                </Badge>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
               Track confirmed deliverables separately from unconfirmed items.
             </p>
+            {checklist.length > 0 && (
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-all duration-300 motion-reduce:transition-none"
+                  style={{
+                    width: `${Math.round(
+                      (completedChecklistCount / checklist.length) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
           </CardHeader>
           <CardContent className="space-y-3">
             {checklist.length === 0 ? (
