@@ -476,7 +476,8 @@ describe("BriefReady Frontend Workflows", () => {
     fireEvent.click(checkbox);
     expect(checkbox.checked).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: /Copy Full Brief/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Export Brief/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Copy Full Brief/i }));
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalled();
     });

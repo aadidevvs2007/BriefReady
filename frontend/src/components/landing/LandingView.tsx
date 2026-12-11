@@ -8,15 +8,18 @@ import {
   CheckSquare,
   ChevronRight,
   FileCheck2,
+  FolderKanban,
   Gauge,
   HelpCircle,
   Lock,
+  LogIn,
   MessageSquareMore,
   Scale,
   SearchCheck,
   ShieldCheck,
-  Sparkles,
+  UserPlus,
 } from "lucide-react";
+import { useOptionalAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -63,34 +66,77 @@ const WORKFLOW_OVERVIEW = [
 ];
 
 export function LandingView() {
+  const auth = useOptionalAuth();
+  const cloudMode = Boolean(auth?.isSupabaseEnabled);
+  const signedIn = Boolean(auth?.user);
+
   return (
-    <main className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
+    <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:py-14">
       {/* A. HERO */}
       <section className="mx-auto max-w-3xl text-center">
-        <Badge variant="indigo" className="mb-4 gap-1.5">
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>BriefReady Intelligence</span>
-        </Badge>
+        <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-indigo-700">
+          BriefReady Intelligence
+        </p>
         <h1 className="text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl">
           Understand the request before building the project.
         </h1>
-        <p className="mt-5 text-lg leading-relaxed text-slate-600">
+        <p className="mt-4 text-lg leading-relaxed text-slate-600">
           BriefReady transforms informal client requests into evidence-backed
           requirements, tracked decisions and measurable project scope.
         </p>
 
-        <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
-          <Link href="/workspace">
-            <Button size="lg" className="gap-2">
-              <span>Start a Project</span>
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-          </Link>
-          <Link href="/workspace?sample=sample-vague-ecommerce">
-            <Button size="lg" variant="outline" className="gap-2 bg-white">
-              <span>Try an Example</span>
-            </Button>
-          </Link>
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+          {cloudMode && !signedIn ? (
+            <>
+              <Link href="/login">
+                <Button size="lg" className="gap-2">
+                  <LogIn className="h-4 w-4" />
+                  <span>Sign In</span>
+                </Button>
+              </Link>
+              <Link href="/signup">
+                <Button size="lg" variant="outline" className="gap-2 bg-white">
+                  <UserPlus className="h-4 w-4" />
+                  <span>Create Account</span>
+                </Button>
+              </Link>
+              <Link href="/login?redirectTo=%2Fprojects">
+                <Button size="lg" variant="ghost" className="gap-1.5 text-indigo-700">
+                  <span>Explore Demo / Example Project</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            </>
+          ) : cloudMode && signedIn ? (
+            <>
+              <Link href="/projects">
+                <Button size="lg" className="gap-2">
+                  <FolderKanban className="h-4 w-4" />
+                  <span>Open Project Library</span>
+                </Button>
+              </Link>
+              <Link href="/workspace">
+                <Button size="lg" variant="outline" className="gap-2 bg-white">
+                  <span>Start New Request</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link href="/workspace">
+                <Button size="lg" className="gap-2">
+                  <span>Start a Project</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+              <Link href="/workspace?sample=sample-vague-ecommerce">
+                <Button size="lg" variant="outline" className="gap-2 bg-white">
+                  <span>Try an Example</span>
+                </Button>
+              </Link>
+            </>
+          )}
         </div>
 
         <div className="mx-auto mt-6 max-w-2xl">

@@ -75,6 +75,40 @@ Owner-only operational usage counters protected strictly by the `X-Admin-Token` 
 
 ---
 
+## Authenticated User & Cloud Project Endpoints (Zero Gemini Calls)
+
+All endpoints below validate the caller's Supabase Auth JWT (`Authorization: Bearer <jwt>`) via `SupabaseJWTVerifier` (signature, issuer `{SUPABASE_URL}/auth/v1`, audience `"authenticated"`, expiry, `sub`). Missing/invalid tokens return HTTP `401`; unconfigured Supabase returns fail-closed HTTP `503 AUTH_NOT_CONFIGURED`. Cross-user access returns HTTP `403` / `404`. None of these routes invoke Google Gemini.
+
+### `GET /api/auth/me`
+Returns the verified user's profile (`UserProfileResponse`: `id`, `email`, `display_name`, `created_at`).
+
+### `GET /api/projects`
+Returns `ProjectListResponse` (`projects: list[CloudProjectSummary]`) sorted by most recently updated, strictly scoped to `current_user.user_id`.
+
+### `POST /api/projects`
+Persists a new validated `PersistedProjectStatePayload` (`ProjectCreateOrUpdateRequest`) under the verified owner and returns HTTP `201 CloudProjectRecord` (`version: 1`).
+
+### `POST /api/projects/example`
+Creates a deterministic Clinic Booking Portal Example Project (`is_example: true`, sample requirements, Decision Ledger states, readiness score, checklist, and `0` Gemini calls) and returns HTTP `201 CloudProjectRecord`.
+
+### `POST /api/projects/migrate`
+Idempotently imports selected browser-local `PersistedProjectStatePayload` items (`ProjectMigrationRequest`) into the signed-in user's cloud projects:
+- Never deletes local browser storage.
+- Exact matching cloud project -> `skipped_duplicate`.
+- Diverged existing cloud project -> `conflict` without overwriting server state.
+- Foreign project ID owned by another account -> migrated cleanly under a newly derived unique ID without leaking cross-user existence.
+
+### `GET /api/projects/{project_id}`
+Returns full `CloudProjectRecord` (including `state` JSONB) when owned by `current_user`.
+
+### `PUT /api/projects/{project_id}`
+Saves updated state using optimistic concurrency (`expected_version`). If `expected_version` disagrees with the current database `version`, returns HTTP `409 VERSION_CONFLICT` with `server_project` so the UI offers Reload Server Version vs Overwrite without silent data loss.
+
+### `DELETE /api/projects/{project_id}`
+Deletes an owned cloud project (`{"deleted": true, "id": project_id}`).
+
+---
+
 ## Frontend Rate-Limit & Error Structure
 
 Rate-limited or blocked requests return structured details (e.g., `code`, `message`, optional `retry_after`, and `preserve_input: true`) so the client retains typed workspace drafts without data loss. All server POST requests are also pre-gated in the UI whenever `connectionState !== "ready"`.

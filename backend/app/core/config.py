@@ -85,6 +85,15 @@ class Settings(BaseSettings):
     allowed_hosts: str = "localhost,127.0.0.1"
     trust_proxy_headers: bool = False
 
+    # Supabase Auth & Cloud Persistence settings
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+    supabase_anon_key: str = ""
+    supabase_jwt_secret: str = ""
+    supabase_jwks_ttl_seconds: int = 3600
+    supabase_timeout_seconds: float = 8.0
+    project_ops_per_minute: int = 120
+
     @field_validator("app_env", mode="before")
     @classmethod
     def normalize_app_env(cls, value: str) -> str:
@@ -115,6 +124,29 @@ class Settings(BaseSettings):
             self.upstash_redis_rest_url.strip()
             and self.upstash_redis_rest_token.strip()
         )
+
+    @property
+    def effective_supabase_url(self) -> str:
+        """Normalized Supabase project base URL without trailing slash."""
+        return self.supabase_url.strip().rstrip("/")
+
+    @property
+    def effective_supabase_apikey(self) -> str:
+        """Public publishable or legacy anon API key used with user Bearer JWTs under RLS."""
+        return (
+            self.supabase_publishable_key.strip()
+            or self.supabase_anon_key.strip()
+        )
+
+    @property
+    def supabase_auth_configured(self) -> bool:
+        """Return True when Supabase Auth JWT verification can operate."""
+        return bool(self.effective_supabase_url)
+
+    @property
+    def supabase_cloud_configured(self) -> bool:
+        """Return True when Supabase PostgREST + Auth cloud persistence can operate."""
+        return bool(self.effective_supabase_url and self.effective_supabase_apikey)
 
     @property
     def cors_origins(self) -> List[str]:
@@ -301,6 +333,8 @@ def validate_production_readiness(
             "admin_usage_configured": admin_ok_flag,
             "cors_configured": cors_ok,
             "allowed_hosts_configured": hosts_ok,
+            "supabase_auth_configured": settings.supabase_auth_configured,
+            "supabase_cloud_configured": settings.supabase_cloud_configured,
         },
         "issues": missing_or_unready,
     }

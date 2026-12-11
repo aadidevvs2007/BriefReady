@@ -1,14 +1,39 @@
 "use client";
 
 import React from "react";
+import { usePathname } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
+import { WorkspaceSidebar } from "@/components/WorkspaceSidebar";
+import { CloudSyncBanner } from "@/components/projects/CloudSyncBanner";
 import { StartupGate } from "@/components/status/StartupGate";
+import { OnboardingGuideModal } from "@/components/ui/OnboardingGuideModal";
+
+const WORKSPACE_ROUTES = new Set([
+  "/workspace",
+  "/dashboard",
+  "/clarifications",
+  "/decisions",
+  "/readiness",
+  "/brief",
+]);
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const inWorkspace = pathname ? WORKSPACE_ROUTES.has(pathname) : false;
+
   return (
     <StartupGate>
-      <Navbar />
-      {children}
+      <Navbar inAppShell />
+      <CloudSyncBanner />
+      <OnboardingGuideModal />
+      {inWorkspace ? (
+        <div className="mx-auto flex min-h-[calc(100vh-53px)] max-w-[1440px] flex-col md:flex-row">
+          <WorkspaceSidebar />
+          <div className="min-w-0 flex-1 bg-slate-50">{children}</div>
+        </div>
+      ) : (
+        children
+      )}
     </StartupGate>
   );
 }

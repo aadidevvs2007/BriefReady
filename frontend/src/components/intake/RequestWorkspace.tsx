@@ -1,18 +1,23 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  ArrowRight,
+  FileUp,
   FlaskConical,
   Loader2,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
+import { DocumentImportModal } from "@/components/projects/DocumentImportModal";
 import { BackendConnectionStatus } from "@/components/status/BackendConnectionStatus";
+import { CapabilityStatusPanel } from "@/components/status/CapabilityStatusPanel";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +37,7 @@ const PROJECT_TYPE_OPTIONS = [
 export function RequestWorkspace() {
   const router = useRouter();
   const {
+    analysis,
     originalRequest,
     setOriginalRequest,
     optionalProjectType,
@@ -52,6 +58,7 @@ export function RequestWorkspace() {
     clearWorkspace,
     loadSamplePreset,
   } = useAnalysis();
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const charCount = originalRequest.length;
   const isOverLimit = charCount > MAX_REQUEST_CHARS;
@@ -104,19 +111,20 @@ export function RequestWorkspace() {
         stage={1}
         title="Project Request Workspace"
         description="Paste the client's raw email, chat message, or brief—or pick an illustrative sample below. Your original wording is preserved verbatim for character-offset evidence verification."
-        provenance={["gemini_analysis", "evidence_verified"]}
-        badges={
-          <Badge variant={isBackendReady ? "confirmed" : "neutral"}>
-            {isBackendReady
-              ? "Ready for Analysis"
-              : connectionState === "error"
-              ? "Server Unavailable"
-              : "Connecting to Server"}
-          </Badge>
+        actions={
+          analysis ? (
+            <Link href="/dashboard">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <span>View Analysis Results</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
-      <div className="mb-6">
+      <div className="mb-6 space-y-3">
         <BackendConnectionStatus compact />
+        <CapabilityStatusPanel compact showRetry={false} />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -126,14 +134,27 @@ export function RequestWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle>Client Request Input</CardTitle>
-                <span
-                  className={`text-xs font-medium ${
-                    isOverLimit ? "text-red-600" : "text-slate-500"
-                  }`}
-                >
-                  {charCount.toLocaleString()} /{" "}
-                  {MAX_REQUEST_CHARS.toLocaleString()} characters
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isAnalyzing}
+                    onClick={() => setImportModalOpen(true)}
+                    className="gap-1.5 text-xs"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    <span>Import File (.txt, .md, .docx, .pdf)</span>
+                  </Button>
+                  <span
+                    className={`text-xs font-medium ${
+                      isOverLimit ? "text-red-600" : "text-slate-500"
+                    }`}
+                  >
+                    {charCount.toLocaleString()} /{" "}
+                    {MAX_REQUEST_CHARS.toLocaleString()} characters
+                  </span>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -259,8 +280,8 @@ export function RequestWorkspace() {
                       </>
                     ) : (
                       <>
-                        <Sparkles className="h-4 w-4" />
                         <span>Analyse Request</span>
+                        <ArrowRight className="h-4 w-4" />
                       </>
                     )}
                   </Button>
@@ -314,12 +335,9 @@ export function RequestWorkspace() {
         <div className="space-y-4">
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle>Illustrative Sample Requests</CardTitle>
-                <Badge variant="neutral">Sample Data</Badge>
-              </div>
+              <CardTitle>Illustrative Sample Requests</CardTitle>
               <p className="text-xs text-slate-500">
-                Synthetic examples labelled for quick testing and demonstration.
+                Synthetic examples for quick testing without real client data.
               </p>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -355,7 +373,7 @@ export function RequestWorkspace() {
 
           <Card>
             <CardHeader>
-              <CardTitle>Helpful Input Guidance</CardTitle>
+              <CardTitle>Input Guidelines</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs leading-relaxed text-slate-600">
               <p>
@@ -370,19 +388,21 @@ export function RequestWorkspace() {
                 • Maximum request size is{" "}
                 {MAX_REQUEST_CHARS.toLocaleString()} characters.
               </p>
-              {backendHealth && !backendHealth.gemini_configured && (
-                <Alert variant="warning" className="mt-2 text-xs">
-                  <strong>Configuration notice:</strong> Live Gemini credentials
-                  are not currently set on the backend server. Configure{" "}
-                  <code>GEMINI_API_KEY</code> and <code>GEMINI_MODEL</code> in{" "}
-                  <code>backend/.env</code> for live requests, or load a sample
-                  above to preview Sample Demo Mode.
-                </Alert>
-              )}
             </CardContent>
           </Card>
         </div>
       </div>
+
+      <StageFooterNav
+        nextHref={analysis ? "/dashboard" : undefined}
+        nextLabel={analysis ? "Next: Intelligence Dashboard" : undefined}
+      />
+
+      <DocumentImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onUseTextDirectly={(txt) => setOriginalRequest(txt)}
+      />
     </main>
   );
 }

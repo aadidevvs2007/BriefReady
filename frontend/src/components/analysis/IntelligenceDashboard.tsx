@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 import type { ClassificationStatus, Requirement } from "@/types/analysis";
 
 type DashboardTab =
@@ -300,38 +301,12 @@ export function IntelligenceDashboard() {
         title="Intelligence Dashboard"
         description={analysis.project_summary}
         badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
-        provenance={
-          analysis.mode === "live_gemini"
-            ? ["gemini_analysis", "evidence_verified", "deterministic_scope"]
-            : ["evidence_verified", "deterministic_scope"]
-        }
         actions={
-          <>
-            <Link href="/decisions">
-              <Button variant="outline" size="sm">
-                Decision Ledger ({decisionLedger.length})
-              </Button>
-            </Link>
-            <Link href="/readiness">
-              <Button variant="outline" size="sm">
-                Readiness:{" "}
-                {readinessAssessment
-                  ? `${readinessAssessment.overall_score}/100`
-                  : "—"}
-              </Button>
-            </Link>
-            <Link href="/clarifications">
-              <Button variant="outline" size="sm">
-                Clarification Questions ({analysis.clarification_questions.length})
-              </Button>
-            </Link>
-            <Link href="/brief">
-              <Button size="sm" className="gap-1.5">
-                <span>Editable Project Brief</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
-          </>
+          <Link href="/workspace">
+            <Button variant="outline" size="sm">
+              Edit Request
+            </Button>
+          </Link>
         }
       />
 
@@ -461,17 +436,13 @@ export function IntelligenceDashboard() {
 
           {activeTab === "overview" && (
             <div className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Vague Language Analysis ({analysis.vague_terms.length})</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {analysis.vague_terms.length === 0 ? (
-                    <p className="text-sm text-slate-600">
-                      No unclarified vague terms detected.
-                    </p>
-                  ) : (
-                    analysis.vague_terms.map((vt) => (
+              {analysis.vague_terms.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Vague Language Analysis ({analysis.vague_terms.length})</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {analysis.vague_terms.map((vt) => (
                       <div
                         key={vt.id}
                         className="rounded-lg border border-slate-200 p-3 text-sm"
@@ -505,10 +476,10 @@ export function IntelligenceDashboard() {
                           <strong>Next step:</strong> {vt.suggested_clarification}
                         </p>
                       </div>
-                    ))
-                  )}
-                </CardContent>
-              </Card>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
 
               <Card>
                 <CardHeader>
@@ -735,6 +706,13 @@ export function IntelligenceDashboard() {
           )}
         </div>
       </div>
+
+      <StageFooterNav
+        backHref="/workspace"
+        backLabel="Back: Request Workspace"
+        nextHref="/clarifications"
+        nextLabel="Next: Clarifications"
+      />
     </main>
   );
 }

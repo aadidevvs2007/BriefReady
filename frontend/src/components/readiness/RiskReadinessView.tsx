@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Scale,
   ShieldAlert,
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
@@ -17,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 
 function severityBadgeVariant(severity: RiskSeverity) {
   if (severity === "HIGH") return "missing";
@@ -43,7 +43,6 @@ export function RiskReadinessView() {
     analysis,
     readinessAssessment,
     setSelectedDecisionId,
-    decisionLedger,
     focusRequirementInDashboard,
     createDecisionFromRisk,
   } = useAnalysis();
@@ -97,23 +96,6 @@ export function RiskReadinessView() {
         title="Scope Risk & Readiness Analysis"
         description="Deterministic 0–100 assessment of scope completeness across four weighted dimensions, open blockers, and Decision Ledger items. Measures scope completeness—never project success probability, and uses deterministic application logic with zero Gemini calls."
         badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
-        provenance={["deterministic_scope"]}
-        actions={
-          <>
-            <Link href="/decisions">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <Scale className="h-3.5 w-3.5" />
-                <span>Decision Ledger ({decisionLedger.length})</span>
-              </Button>
-            </Link>
-            <Link href="/brief">
-              <Button size="sm" className="gap-1.5">
-                <span>Editable Project Brief</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
-          </>
-        }
       />
 
       {/* Critical Blocker Cap Banner */}
@@ -383,6 +365,13 @@ export function RiskReadinessView() {
           )}
         </CardContent>
       </Card>
+
+      <StageFooterNav
+        backHref="/decisions"
+        backLabel="Back: Decision Ledger"
+        nextHref="/brief"
+        nextLabel="Next: Project Brief"
+      />
     </main>
   );
 }

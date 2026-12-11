@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
-  ArrowRight,
   CheckCircle2,
   Clock,
   FolderKanban,
@@ -27,6 +26,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 
 function statusBadgeVariant(status: DecisionStatus) {
   if (status === "Confirmed") return "confirmed";
@@ -55,7 +55,6 @@ export function DecisionLedgerView() {
   const {
     analysis,
     decisionLedger,
-    readinessAssessment,
     selectedDecisionId,
     setSelectedDecisionId,
     updateDecisionEntry,
@@ -233,69 +232,25 @@ export function DecisionLedgerView() {
             </span>
           </>
         }
-        provenance={[
-          "evidence_verified",
-          "ai_options_guardrail",
-          "human_confirmed",
-        ]}
         actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setShowAddForm((v) => !v)}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Decision</span>
-            </Button>
-            <Link href="/readiness">
-              <Button variant="outline" size="sm">
-                Readiness:{" "}
-                {readinessAssessment
-                  ? `${readinessAssessment.overall_score}/100`
-                  : "—"}
-              </Button>
-            </Link>
-            <Link href="/brief">
-              <Button size="sm" className="gap-1.5">
-                <span>Project Brief</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShowAddForm((v) => !v)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add Decision</span>
+          </Button>
         }
       />
 
-      {/* Six-Status Overview Pills */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm">
-        <span className="font-semibold text-slate-600">
-          6-Stage Lifecycle:
-        </span>
-        {DECISION_STATUS_ORDER.map((status) => {
-          const count = decisionLedger.filter((d) => d.status === status).length;
-          return (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setStatusFilter(status)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <span>{status}</span>
-              <span className="font-mono font-semibold text-slate-900">
-                {count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Multi-project isolation switcher when multiple projects are persisted */}
+      {/* Contextual quick-switch strip only when multiple projects are stored */}
       {projectIndex.length > 1 && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs">
           <div className="flex items-center gap-2 font-medium text-slate-700">
-            <FolderKanban className="h-4 w-4 text-indigo-600" />
-            <span>Isolated Project Ledger ({projectIndex.length} saved):</span>
+            <FolderKanban className="h-3.5 w-3.5 text-indigo-600" />
+            <span>Switch Project ({projectIndex.length}):</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {projectIndex.slice(0, 5).map((proj) => (
@@ -303,7 +258,7 @@ export function DecisionLedgerView() {
                 key={proj.projectId}
                 type="button"
                 onClick={() => switchPersistedProject(proj.projectId)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   proj.projectId === analysis.analysis_id
                     ? "border-indigo-300 bg-indigo-50 text-indigo-800"
                     : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
@@ -538,22 +493,28 @@ export function DecisionLedgerView() {
           </div>
 
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by decision status">
-            {(["ALL", ...DECISION_STATUS_ORDER] as const).map((status) => (
-              <button
-                key={status}
-                type="button"
-                aria-label={`Filter decisions by ${status}`}
-                data-testid={`status-filter-${status}`}
-                onClick={() => setStatusFilter(status)}
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  statusFilter === status
-                    ? "border-indigo-600 bg-indigo-600 text-white"
-                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                }`}
-              >
-                {status}
-              </button>
-            ))}
+            {(["ALL", ...DECISION_STATUS_ORDER] as const).map((status) => {
+              const count =
+                status === "ALL"
+                  ? decisionLedger.length
+                  : decisionLedger.filter((d) => d.status === status).length;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  aria-label={`Filter decisions by ${status}`}
+                  data-testid={`status-filter-${status}`}
+                  onClick={() => setStatusFilter(status)}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    statusFilter === status
+                      ? "border-indigo-600 bg-indigo-600 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {status} ({count})
+                </button>
+              );
+            })}
           </div>
 
           <div className="space-y-2.5">
@@ -752,7 +713,7 @@ export function DecisionLedgerView() {
                 )}
 
                 {/* Editable Decision Fields */}
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-3">
                   <div className="space-y-1">
                     <label
                       htmlFor="ledger-edit-title"
@@ -768,7 +729,7 @@ export function DecisionLedgerView() {
                       className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label
                         htmlFor="ledger-edit-owner"
@@ -851,7 +812,7 @@ export function DecisionLedgerView() {
                     </label>
                     <Textarea
                       id="ledger-edit-summary"
-                      rows={2}
+                      rows={3}
                       value={draftSummary}
                       onChange={(e) => setDraftSummary(e.target.value)}
                       placeholder="Concise summary of resolved decision..."
@@ -950,6 +911,13 @@ export function DecisionLedgerView() {
           )}
         </div>
       </div>
+
+      <StageFooterNav
+        backHref="/clarifications"
+        backLabel="Back: Clarifications"
+        nextHref="/readiness"
+        nextLabel="Next: Risk & Readiness"
+      />
     </main>
   );
 }

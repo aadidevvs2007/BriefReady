@@ -9,32 +9,42 @@ BriefReady combines a protected single-call AI extraction boundary with determin
 ```mermaid
 flowchart TB
     subgraph Client["Next.js 15 Frontend (Vercel: brief-ready-indol.vercel.app)"]
-        UI["App Router Pages\n/ · /workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief"]
-        CTX["AnalysisContext\nShared Workspace & Merge Orchestration"]
+        UI["App Router Pages\n/ · /login · /signup · /projects (Library)\n/workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief (Sidebar Stages)"]
+        AUTH["AuthContext & Route Gate\nSupabase SSR Session · ProtectedRouteGate"]
+        CTX["AnalysisContext\nCloud Sync · Archive · Merge · Draft Recovery"]
         WAKE["useBackendWakeup Hook\n3s poll · 8s req timeout · 90s cap"]
-        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · briefMerge.ts"]
-        LS[("Browser localStorage\nUp to 12 Recent Projects")]
+        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · briefMerge.ts\nprojectBackup.ts · documentImport.ts · exportBrief.ts"]
+        LS[("Browser localStorage\nLocal Migration Candidates & Per-User Failed-Save Draft")]
     end
 
     subgraph Backend["FastAPI Backend (Render Oregon: briefready-j8gb.onrender.com)"]
-        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/brief/rebuild"]
+        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/brief/rebuild · /api/auth/me · /api/projects*"]
+        JWT["auth.py\nSupabase JWKS / JWT Verification"]
+        STORE["project_store.py\nPostgREST Caller-JWT Store & Optimistic Locking"]
         SEC["Security & Quota Layer\nTurnstile · Rate Limit · Global Quota"]
         EXT["extraction.py\nGemini 3.5 Flash-Lite (LOW Thinking)"]
-        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\ndependencies · missing_info · questions\nreadiness.py · brief_builder.py"]
+        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\ndependencies · missing_info · questions\nreadiness.py · brief_builder.py · example_project.py"]
     end
 
     subgraph Infra["External Services"]
         GEMINI[("Google Gemini API")]
         REDIS[("Upstash Redis")]
         TS["Cloudflare Turnstile"]
+        SUPA[("Supabase Auth & PostgreSQL\nprofiles · projects · FORCE RLS")]
     end
 
+    UI <--> AUTH
+    AUTH <--> SUPA
     UI <--> CTX
     CTX --> DET_FE
     CTX <--> LS
     CTX <--> WAKE
     WAKE -->|"GET /health -> GET /ready"| ROUTES
-    CTX -->|"POST (Strictly Gated until ready)"| ROUTES
+    CTX -->|"POST & Bearer Cloud CRUD (Gated until ready)"| ROUTES
+    ROUTES --> JWT
+    JWT --> SUPA
+    ROUTES --> STORE
+    STORE -->|"HTTPS PostgREST + Caller JWT (RLS)"| SUPA
     ROUTES --> SEC
     SEC <--> REDIS
     SEC <--> TS
@@ -81,4 +91,5 @@ flowchart TB
   - Preserves manually customized brief fields (`editedBriefFields`) across deterministic rebuilds.
   - Compares incoming rebuilt content against prior auto-generated baselines when an edited field is impacted, creating reviewable `briefMergeConflicts` (`Keep My Edits` or `Use Rebuilt Section`).
   - Merges deliverables checklists using stable content/requirement-backed deletion keys (`req:<id>`, `custom:<id>`, `stem:<prefix>`, `title:<normalized>`) instead of positional `DEL-001` IDs, while safely migrating legacy deletions and isolating `DEL-CUSTOM-*` user items.
-- **`persistence.ts`**: Stores active and recent sessions in browser `localStorage` (`ACTIVE_PROJECT_KEY`, `PROJECT_INDEX_KEY`, `PROJECT_KEY_PREFIX`, capped at `MAX_STORED_PROJECTS = 12`). There is no server-side database or multi-user persistence layer.
+- **`persistence.ts`**: Handles browser-local offline sessions (`MAX_STORED_PROJECTS = 12`), read-only discovery of legacy local projects for non-destructive cloud import (`loadAllLocalProjectsForMigration`), and per-user failed-save draft recovery (`briefready:v1:pending_cloud_draft:<userId>`).
+- **`auth.py` & `project_store.py`**: Enforce dual-layer isolation when Supabase is configured—FastAPI verifies the caller's Supabase JWT locally against JWKS (`ES256`/`RS256`, `iss`, `aud="authenticated"`, `exp`), checks owner match in Python, and forwards the caller's verified JWT over HTTPS PostgREST to PostgreSQL where `FORCE ROW LEVEL SECURITY` (`(select auth.uid()) = owner_id`) isolates rows at the database layer as well. See [Supabase Setup Guide](supabase-setup.md).

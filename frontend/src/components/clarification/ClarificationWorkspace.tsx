@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -7,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   FileEdit,
+  Search,
   UserCheck,
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
@@ -19,6 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 
 function priorityVariant(priority: "HIGH" | "MEDIUM" | "LOW") {
   if (priority === "HIGH") return "missing";
@@ -40,6 +43,33 @@ export function ClarificationWorkspace() {
   } = useAnalysis();
   const isBackendReady = connectionState === "ready";
   const { copiedKey, copyText } = useClipboard();
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "UNANSWERED" | "PREPARED" | "CONFIRMED"
+  >("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const filteredQuestions = useMemo(() => {
+    if (!analysis) return [];
+    const qLower = searchQuery.trim().toLowerCase();
+    return analysis.clarification_questions.filter((q) => {
+      const st = clarificationResponses[q.id];
+      const isConfirmed = Boolean(st?.confirmedByClient);
+      const isPrepared =
+        !isConfirmed && Boolean((st?.clientResponseDraft ?? "").trim());
+      if (statusFilter === "CONFIRMED" && !isConfirmed) return false;
+      if (statusFilter === "PREPARED" && !isPrepared) return false;
+      if (statusFilter === "UNANSWERED" && (isConfirmed || isPrepared))
+        return false;
+      if (!qLower) return true;
+      return (
+        q.question.toLowerCase().includes(qLower) ||
+        q.reason.toLowerCase().includes(qLower) ||
+        q.related_requirement_ids.some((rid) =>
+          rid.toLowerCase().includes(qLower)
+        )
+      );
+    });
+  }, [analysis, clarificationResponses, searchQuery, statusFilter]);
 
   if (!analysis) {
     return (
@@ -89,38 +119,25 @@ export function ClarificationWorkspace() {
         stage={2}
         title="Client Clarification Workspace"
         description="Review prioritised client questions, distinguish unanswered items from prepared drafts, copy formatted questions cleanly, and record explicit client confirmations."
-        provenance={["ai_question", "human_confirmed"]}
         actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleCopyQuestions}
-            >
-              {copiedKey === "questions" ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-600" />
-                  <span>Copied Questions</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4" />
-                  <span>Copy Client Questions</span>
-                </>
-              )}
-            </Button>
-            <Link href="/decisions">
-              <Button type="button" variant="outline">
-                Decision Ledger
-              </Button>
-            </Link>
-            <Link href="/brief">
-              <Button className="gap-1.5">
-                <span>Review Project Brief</span>
-                <ArrowRight className="h-4 w-4" />
-              </Button>
-            </Link>
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleCopyQuestions}
+          >
+            {copiedKey === "questions" ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Copied Questions</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy Client Questions</span>
+              </>
+            )}
+          </Button>
         }
       />
 
@@ -172,8 +189,46 @@ export function ClarificationWorkspace() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-5">
-          {analysis.clarification_questions.map((q) => {
+        <>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "ALL", label: `All (${analysis.clarification_questions.length})` },
+                  { id: "UNANSWERED", label: `Unanswered (${unansweredCount})` },
+                  { id: "PREPARED", label: `Prepared (${preparedDraftCount})` },
+                  { id: "CONFIRMED", label: `Confirmed (${confirmedCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                    statusFilter === tab.id
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="search"
+                aria-label="Filter clarification questions"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter questions..."
+                className="w-48 rounded-md border border-slate-200 bg-slate-50 py-1 pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            {filteredQuestions.map((q) => {
             const state = clarificationResponses[q.id] ?? {
               developerNote: "",
               selectedSuggestion: "",
@@ -357,8 +412,16 @@ export function ClarificationWorkspace() {
               </Card>
             );
           })}
-        </div>
+          </div>
+        </>
       )}
+
+      <StageFooterNav
+        backHref="/dashboard"
+        backLabel="Back: Intelligence Dashboard"
+        nextHref="/decisions"
+        nextLabel="Next: Decision Ledger"
+      />
     </main>
   );
 }

@@ -10,8 +10,9 @@ BriefReady converts messy, ambiguous client project requests into verified requi
 
 | Component | Host | URL / Configuration | Role |
 | :--- | :--- | :--- | :--- |
-| **Frontend Web App** | Vercel | [`https://brief-ready-indol.vercel.app`](https://brief-ready-indol.vercel.app) | Next.js App Router UI, Decision Ledger, Readiness Meter, browser-local project persistence |
+| **Frontend Web App** | Vercel | [`https://brief-ready-indol.vercel.app`](https://brief-ready-indol.vercel.app) | Next.js App Router UI, Supabase Auth SSR sessions, Decision Ledger, Readiness Meter, cloud sync & local migration |
 | **Active Production API** | Render (Oregon, US West — Free Web Service `briefready-api-oregon`) | [`https://briefready-j8gb.onrender.com`](https://briefready-j8gb.onrender.com) | Primary live FastAPI backend (`gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, `GEMINI_TIMEOUT_SECONDS=180.0`, `GEMINI_MAX_RETRIES=0`, `max_output_tokens=4096`) |
+| **Auth & Cloud Storage** | Supabase Free Plan (PostgreSQL RLS + Auth) | Configured via `SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_URL` | User accounts, `profiles` & `projects` JSONB storage with PostgreSQL `FORCE ROW LEVEL SECURITY` (`500 MB` DB, `50k` MAU, `7`-day inactivity pause) |
 | **Legacy Blueprint API** | Render (Singapore — `render.yaml`, `briefready-api`) | [`https://briefready-api-n3c9.onrender.com`](https://briefready-api-n3c9.onrender.com) | Original Blueprint service retained separately; [`render.yaml`](render.yaml) describes this Blueprint rather than the active Oregon service |
 | **Quota & Rate-Limit Store** | Upstash Redis | Configured via `REDIS_URL` | Shared daily Gemini quota, concurrency caps, and fixed-window client rate limits |
 | **Bot Protection** | Cloudflare Turnstile | Configured via `TURNSTILE_SECRET_KEY` / `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Request verification prior to protected analysis routes when enabled |
@@ -60,9 +61,10 @@ BriefReady converts messy, ambiguous client project requests into verified requi
    - On mount, `useBackendWakeup` probes `GET /health` followed by `GET /ready` every `3s` (`8s` per-request timeout, `90s` max wake-up window) and surfaces `"connecting"`, `"ready"`, `"degraded"`, or `"error"` status with manual retry support.
    - All server-dependent POST submissions (live analysis, server sample demo, and brief rebuild) remain disabled whenever `connectionState !== "ready"` while keeping text entry, workspace navigation, and local editing completely responsive without data loss.
 
-8. **Browser-Local Multi-Project Persistence**
-   - Stores active and recent scoping sessions cleanly in browser `localStorage` (`MAX_STORED_PROJECTS = 12`), including Decision Ledger entries, manual brief edits, merge conflicts, and checklist state.
-   - *Limitation:* Persistence is strictly **browser- and device-local** — there is no server-side user database, login system, or cross-device sync. Clearing browser site data removes local sessions.
+8. **User Accounts, Durable Cloud Persistence & Local Project Migration (`/login`, `/signup`, `/projects`)**
+   - Uses **Supabase Auth** (`@supabase/ssr` Next.js 15 App Router SSR sessions + FastAPI JWKS verification) and **Supabase PostgreSQL** (`public.profiles` + `public.projects` with `FORCE ROW LEVEL SECURITY`) so each user owns and isolates their project workspaces across reloads and devices.
+   - Supports **optimistic concurrency (`version`) conflict recovery**, per-user failed-save draft recovery, deterministic **Example Project creation (`POST /api/projects/example`, zero Gemini calls)**, and non-destructive idempotent **Local-to-Cloud migration (`POST /api/projects/migrate`)** for prior browser-local sessions.
+   - *Offline Local Mode:* When Supabase environment variables are unset locally, BriefReady gracefully preserves browser-local sessions (`MAX_STORED_PROJECTS = 12`) without fake authentication. See [`docs/supabase-setup.md`](docs/supabase-setup.md) for live Supabase setup.
 
 9. **Multi-Layer Quota, Rate-Limit & Privacy Guardrails**
    - Supports Turnstile verification, fixed-window client IP rate limiting, daily global Gemini quota limits, concurrent extraction caps, strict payload/Pydantic bounds, zero raw-prompt logging, and explicit Gemini Free Tier privacy disclosure before submission.
@@ -95,6 +97,7 @@ flowchart LR
 | Decision Ledger (`/decisions`) & Clarifications (`/clarifications`) | **No** (100% Deterministic Client State) | Validates `Confirmed` guardrail locally and synchronizes with backend schemas |
 | Scope Risk & Readiness Engine (`/readiness`) | **No** (100% Deterministic Python & TypeScript) | Exact weight/cap parity (`ROUND_HALF_UP`) across backend and frontend |
 | Brief Rebuild (`POST /api/brief/rebuild`) & Merge Engine | **No** (100% Deterministic Python & TypeScript) | Reconstructs briefs, preserves manual edits, surfaces conflicts, merges checklists |
+| User Accounts, Cloud Project CRUD, Example Project & Migration | **No** (Supabase Auth / PostgreSQL RLS / Deterministic Fixture) | Zero Gemini calls; protected by caller JWT verification and RLS owner policies |
 
 For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
@@ -102,8 +105,9 @@ For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
 ## Tech Stack
 
-- **Frontend:** Next.js 15 (`App Router`), React 19, TypeScript, Tailwind CSS
-- **Backend:** FastAPI, Pydantic v2, Google Gen AI SDK (`google-genai`), Redis (`redis`)
+- **Frontend:** Next.js 15 (`App Router`), React 19, TypeScript, Tailwind CSS, `@supabase/ssr`, `docx`, `unpdf`
+- **Backend:** FastAPI, Pydantic v2, Google Gen AI SDK (`google-genai`), Redis (`redis`), `PyJWT` (`cryptography`)
+- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security via `supabase/migrations/001_init_profiles_and_projects.sql`)
 - **Testing & CI:** Pytest, Vitest + React Testing Library, Playwright E2E, `tsc --noEmit`, `pip check`, GitHub Actions security & secret scanning
 
 ---
@@ -156,16 +160,16 @@ Set `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` in `frontend/.env.local` fo
 BriefReady validates backend intelligence parity, schema constraints, wake-up/POST gating UX, brief merge preservation, security protections, and end-to-end user journeys offline without calling live Gemini:
 
 ```bash
-# Backend tests (55/55) & dependency integrity
+# Backend tests (62/62) & dependency integrity
 python -m pytest backend/tests
 python -m pip check
 
-# Frontend typecheck, unit/integration tests (18/18), and production build
+# Frontend typecheck, unit/integration & DB security tests (37/37), and production build
 npm --prefix frontend run typecheck
 npm --prefix frontend test
 npm --prefix frontend run build
 
-# End-to-end workflow tests (3/3 via Playwright; start local backend on port 8000 first)
+# End-to-end workflow tests (6/6 via Playwright; start local backend on port 8000 first)
 npm --prefix frontend run test:e2e
 ```
 

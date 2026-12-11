@@ -5,7 +5,13 @@ import type {
   BackendReadiness,
   BriefRebuildRequestPayload,
   BriefRebuildResponsePayload,
+  CloudProjectRecord,
+  CloudProjectSummary,
+  PersistedProjectState,
+  ProjectCreateOrUpdatePayload,
+  ProjectMigrationResponse,
   SampleRequestPreset,
+  UserProfile,
 } from "@/types/analysis";
 
 export function getApiBaseUrl(): string {
@@ -20,13 +26,15 @@ export class ApiError extends Error {
   code: string;
   preserveInput: boolean;
   retryAfter: number | null;
+  serverProject: CloudProjectRecord | null;
 
   constructor(
     message: string,
     status = 500,
     code = "API_ERROR",
     preserveInput = true,
-    retryAfter: number | null = null
+    retryAfter: number | null = null,
+    serverProject: CloudProjectRecord | null = null
   ) {
     super(message);
     this.name = "ApiError";
@@ -34,6 +42,7 @@ export class ApiError extends Error {
     this.code = code;
     this.preserveInput = preserveInput;
     this.retryAfter = retryAfter;
+    this.serverProject = serverProject;
   }
 }
 
@@ -50,7 +59,8 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
         res.status,
         body.detail.code || "API_ERROR",
         body.detail.preserve_input ?? true,
-        body.detail.retry_after ?? retryAfter
+        body.detail.retry_after ?? retryAfter,
+        (body.detail.server_project as CloudProjectRecord) ?? null
       );
     }
     if (Array.isArray(body?.detail)) {
@@ -159,6 +169,141 @@ export async function rebuildBrief(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+function authHeaders(accessToken: string, hasBody = false): HeadersInit {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (hasBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+
+export async function fetchAuthenticatedProfile(
+  accessToken: string
+): Promise<UserProfile> {
+  const res = await fetch(`${getApiBaseUrl()}/api/auth/me`, {
+    method: "GET",
+    headers: authHeaders(accessToken),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function listCloudProjects(
+  accessToken: string
+): Promise<CloudProjectSummary[]> {
+  const res = await fetch(`${getApiBaseUrl()}/api/projects`, {
+    method: "GET",
+    headers: authHeaders(accessToken),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  const data = await res.json();
+  return Array.isArray(data?.projects) ? data.projects : [];
+}
+
+export async function getCloudProject(
+  accessToken: string,
+  projectId: string
+): Promise<CloudProjectRecord> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function createCloudProject(
+  accessToken: string,
+  payload: ProjectCreateOrUpdatePayload
+): Promise<CloudProjectRecord> {
+  const res = await fetch(`${getApiBaseUrl()}/api/projects`, {
+    method: "POST",
+    headers: authHeaders(accessToken, true),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function updateCloudProject(
+  accessToken: string,
+  projectId: string,
+  payload: ProjectCreateOrUpdatePayload
+): Promise<CloudProjectRecord> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}`,
+    {
+      method: "PUT",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function deleteCloudProject(
+  accessToken: string,
+  projectId: string
+): Promise<void> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}`,
+    {
+      method: "DELETE",
+      headers: authHeaders(accessToken),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+}
+
+export async function createCloudExampleProject(
+  accessToken: string
+): Promise<CloudProjectRecord> {
+  const res = await fetch(`${getApiBaseUrl()}/api/projects/example`, {
+    method: "POST",
+    headers: authHeaders(accessToken),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function migrateLocalProjectsToCloud(
+  accessToken: string,
+  items: PersistedProjectState[]
+): Promise<ProjectMigrationResponse> {
+  const res = await fetch(`${getApiBaseUrl()}/api/projects/migrate`, {
+    method: "POST",
+    headers: authHeaders(accessToken, true),
+    body: JSON.stringify({ items }),
   });
   if (!res.ok) {
     throw await parseErrorResponse(res);

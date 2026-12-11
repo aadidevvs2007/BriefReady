@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import { AuthProvider } from "@/contexts/AuthContext";
 import { AnalysisProvider } from "@/contexts/AnalysisContext";
 import { AppShell } from "@/components/AppShell";
 
@@ -28,9 +29,11 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
-        <AnalysisProvider>
-          <AppShell>{children}</AppShell>
-        </AnalysisProvider>
+        <AuthProvider>
+          <AnalysisProvider>
+            <AppShell>{children}</AppShell>
+          </AnalysisProvider>
+        </AuthProvider>
       </body>
     </html>
   );

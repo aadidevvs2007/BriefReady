@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
+  FileArchive,
   Plus,
   Printer,
   Trash2,
@@ -15,8 +17,13 @@ import { useClipboard } from "@/hooks/useClipboard";
 import {
   formatBriefDocument,
   formatClarificationQuestionsText,
+  formatCompleteProjectReport,
+  generateBriefDocxBlob,
+  generateCompleteReportDocxBlob,
+  triggerBlobDownload,
   triggerFileDownload,
 } from "@/lib/exportBrief";
+import { buildProjectBackupPayload } from "@/lib/projectBackup";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +31,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { IntelligenceLabel } from "@/components/ui/IntelligenceLabel";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkflowStageHeader } from "@/components/ui/WorkflowStageHeader";
+import { StageFooterNav } from "@/components/ui/StageFooterNav";
 import type { GeneratedBrief } from "@/types/analysis";
 
 type ListBriefField = Exclude<keyof GeneratedBrief, "project_overview">;
@@ -56,7 +64,10 @@ function EditableListSection({
       <CardContent>
         <Textarea
           aria-label={title}
-          rows={Math.max(3, Math.min(8, items.length + 1))}
+          rows={Math.max(
+            4,
+            Math.min(12, Math.max(items.length + 1, Math.ceil(value.length / 65)))
+          )}
           value={value}
           onChange={(e) => onChange(e.target.value.split("\n"))}
           className="leading-relaxed"
@@ -70,6 +81,10 @@ function EditableListSection({
 export function EditableBriefView() {
   const {
     analysis,
+    projectTitle,
+    updateProjectTitle,
+    activeCloudVersion,
+    buildActiveProjectStateSnapshot,
     editableBrief,
     updateBriefField,
     checklist,
@@ -85,6 +100,30 @@ export function EditableBriefView() {
   } = useAnalysis();
   const { copiedKey, copyText } = useClipboard();
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"export" | "backup" | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [openMenu]);
 
   if (!analysis || !editableBrief) {
     return (
@@ -141,8 +180,94 @@ export function EditableBriefView() {
     });
     const ext = format === "markdown" ? "md" : "txt";
     const mime =
-      format === "markdown" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8";
+      format === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : "text/plain;charset=utf-8";
     triggerFileDownload(`briefready-project-brief.${ext}`, content, mime);
+  };
+
+  const handleDownloadBriefDocx = async () => {
+    setExportingDocx(true);
+    try {
+      const blob = await generateBriefDocxBlob({
+        projectType: analysis.project_type,
+        mode: analysis.mode,
+        brief: editableBrief,
+        checklist,
+        questions: analysis.clarification_questions,
+        responses: clarificationResponses,
+      });
+      triggerBlobDownload("briefready-project-brief.docx", blob);
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handleDownloadCompleteReport = async (
+    format: "markdown" | "text" | "docx"
+  ) => {
+    const displayName =
+      projectTitle.trim() || analysis.project_type || "BriefReady Project";
+    if (format === "docx") {
+      setExportingDocx(true);
+      try {
+        const blob = await generateCompleteReportDocxBlob({
+          projectName: displayName,
+          analysis,
+          brief: editableBrief,
+          checklist,
+          questions: analysis.clarification_questions,
+          responses: clarificationResponses,
+          decisions: decisionLedger,
+          readiness: readinessAssessment,
+        });
+        triggerBlobDownload("briefready-complete-report.docx", blob);
+      } finally {
+        setExportingDocx(false);
+      }
+      return;
+    }
+
+    const content = formatCompleteProjectReport({
+      projectName: displayName,
+      analysis,
+      brief: editableBrief,
+      checklist,
+      questions: analysis.clarification_questions,
+      responses: clarificationResponses,
+      decisions: decisionLedger,
+      readiness: readinessAssessment,
+      format,
+    });
+    const ext = format === "markdown" ? "md" : "txt";
+    const mime =
+      format === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : "text/plain;charset=utf-8";
+    triggerFileDownload(`briefready-complete-report.${ext}`, content, mime);
+  };
+
+  const handleDownloadProjectBackup = () => {
+    const snapshot = buildActiveProjectStateSnapshot();
+    if (!snapshot) return;
+    const displayName =
+      projectTitle.trim() || analysis.project_type || "BriefReady Project";
+    const backup = buildProjectBackupPayload({
+      projectName: displayName,
+      state: snapshot,
+      cloudVersion: activeCloudVersion,
+      isExample: analysis.analysis_id.startsWith("ex_"),
+    });
+    const slug = displayName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "")
+      .slice(0, 40);
+    triggerFileDownload(
+      `${slug || analysis.analysis_id}.briefready.json`,
+      JSON.stringify(backup, null, 2),
+      "application/json"
+    );
   };
 
   const handleAddChecklist = (e: React.FormEvent) => {
@@ -166,56 +291,190 @@ export function EditableBriefView() {
         title="Editable Project Brief"
         description="Confirmed items reflect verified client scope, while unresolved items stay clearly marked To be confirmed. Manual section edits and checklist deletions persist safely across rebuilds."
         badges={<Badge variant="indigo">{analysis.project_type}</Badge>}
-        provenance={["human_confirmed", "manually_edited"]}
         actions={
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
-            <Button type="button" variant="outline" size="sm" onClick={handleCopyFullBrief}>
-              {copiedKey === "brief" ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Brief Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Copy Full Brief</span>
-                </>
+          <div
+            ref={menuContainerRef}
+            className="flex flex-wrap items-center gap-2 print:hidden"
+          >
+            {/* Export Brief Dropdown */}
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "export"}
+                onClick={() =>
+                  setOpenMenu((prev) => (prev === "export" ? null : "export"))
+                }
+                className="gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  {copiedKey === "brief"
+                    ? "Brief Copied"
+                    : copiedKey === "questions"
+                    ? "Questions Copied"
+                    : "Export Brief"}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+
+              {openMenu === "export" && (
+                <div
+                  role="menu"
+                  aria-label="Export brief options"
+                  className="absolute right-0 z-20 mt-1.5 w-56 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleCopyFullBrief();
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Copy Full Brief</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleCopyQuestions();
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Copy Questions</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDownload("markdown");
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Download Markdown (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDownload("text");
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Download Plain Text (.txt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingDocx}
+                    onClick={() => {
+                      void handleDownloadBriefDocx();
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Download Word (.docx)</span>
+                  </button>
+                </div>
               )}
-            </Button>
+            </div>
 
-            <Button type="button" variant="outline" size="sm" onClick={handleCopyQuestions}>
-              {copiedKey === "questions" ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Questions Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Copy Questions</span>
-                </>
+            {/* Report & Backup Dropdown */}
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "backup"}
+                onClick={() =>
+                  setOpenMenu((prev) => (prev === "backup" ? null : "backup"))
+                }
+                className="gap-1.5"
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                <span>Report &amp; Backup</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+
+              {openMenu === "backup" && (
+                <div
+                  role="menu"
+                  aria-label="Project report and backup options"
+                  className="absolute right-0 z-20 mt-1.5 w-64 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg"
+                >
+                  <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Complete Project Report
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleDownloadCompleteReport("markdown");
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Report (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleDownloadCompleteReport("text");
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Report (.txt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={exportingDocx}
+                    onClick={() => {
+                      void handleDownloadCompleteReport("docx");
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Report (.docx)</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Restorable State Backup
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDownloadProjectBackup();
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    <FileArchive className="h-3.5 w-3.5" />
+                    <span>Download Project Backup (.briefready.json)</span>
+                  </button>
+                </div>
               )}
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleDownload("markdown")}
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>.md</span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleDownload("text")}
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>.txt</span>
-            </Button>
+            </div>
 
             <Button
               type="button"
@@ -229,39 +488,43 @@ export function EditableBriefView() {
         }
       />
 
-      {readinessAssessment && (
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs sm:text-sm shadow-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="font-semibold text-slate-900">
+      {/* Project Title + Inline Scope Status Strip */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs sm:text-sm print:hidden">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <label
+            htmlFor="brief-project-name"
+            className="shrink-0 text-xs font-semibold text-slate-600"
+          >
+            Project Name
+          </label>
+          <input
+            id="brief-project-name"
+            type="text"
+            aria-label="Project Name"
+            value={projectTitle}
+            onChange={(e) => updateProjectTitle(e.target.value)}
+            placeholder="Name this scoping project..."
+            className="min-w-[180px] max-w-sm flex-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+          />
+        </div>
+        {readinessAssessment && (
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="font-semibold text-slate-800">
               Readiness: {readinessAssessment.overall_score}/100 (
               {readinessAssessment.classification})
             </span>
             <span className="text-slate-600">
               {readinessAssessment.confirmed_decisions_count}/
-              {decisionLedger.length} ledger decision(s) confirmed
+              {decisionLedger.length} confirmed
             </span>
             {readinessAssessment.open_high_risks > 0 && (
               <Badge variant="missing">
-                {readinessAssessment.open_high_risks} High Risk Blocker(s)
+                {readinessAssessment.open_high_risks} High Blocker(s)
               </Badge>
             )}
           </div>
-          <div className="flex items-center gap-3">
-            <Link
-              href="/decisions"
-              className="font-medium text-indigo-700 hover:underline"
-            >
-              Decision Ledger &rarr;
-            </Link>
-            <Link
-              href="/readiness"
-              className="font-medium text-indigo-700 hover:underline"
-            >
-              Risk &amp; Readiness &rarr;
-            </Link>
-          </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {briefMergeConflicts.length > 0 && (
         <div className="mb-6 space-y-3" data-testid="brief-merge-conflicts">
@@ -322,7 +585,10 @@ export function EditableBriefView() {
           <CardContent>
             <Textarea
               aria-label="1. Project Overview"
-              rows={3}
+              rows={Math.max(
+                3,
+                Math.min(8, Math.ceil((editableBrief.project_overview?.length || 80) / 75))
+              )}
               value={editableBrief.project_overview}
               onChange={(e) =>
                 updateBriefField("project_overview", e.target.value)
@@ -540,6 +806,11 @@ export function EditableBriefView() {
           />
         )}
       </div>
+
+      <StageFooterNav
+        backHref="/readiness"
+        backLabel="Back: Risk & Readiness"
+      />
     </main>
   );
 }

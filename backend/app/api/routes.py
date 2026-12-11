@@ -32,11 +32,29 @@ from app.schemas.analysis import (
     BriefRebuildRequest,
     BriefRebuildResponse,
 )
+from app.schemas.projects import (
+    CloudProjectRecord,
+    ProjectCreateOrUpdateRequest,
+    ProjectListResponse,
+    ProjectMigrationRequest,
+    ProjectMigrationResponse,
+    UserProfileResponse,
+)
 from app.services.analyzer import assemble_analysis_response, run_analysis_pipeline
+from app.services.auth import AuthenticatedUser, require_authenticated_user
+from app.services.example_project import build_example_project_state
 from app.services.gemini_quota import (
     ConcurrencyLimitExceededError,
     GeminiQuotaCoordinator,
     GlobalQuotaExceededError,
+)
+from app.services.project_store import (
+    BaseProjectStore,
+    ProjectForbiddenError,
+    ProjectNotFoundError,
+    ProjectStoreUnavailableError,
+    ProjectVersionConflictError,
+    get_project_store,
 )
 from app.services.quota_store import (
     QuotaStore,
@@ -544,3 +562,306 @@ def get_admin_usage_metrics(
         },
         "metrics": metrics,
     }
+
+
+def get_cloud_store(settings: Settings = Depends(get_settings)) -> BaseProjectStore:
+    """FastAPI dependency returning SupabaseProjectStore or failing closed with 503."""
+    try:
+        return get_project_store(settings)
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "CLOUD_STORAGE_NOT_CONFIGURED",
+                "message": str(exc),
+                "preserve_input": True,
+            },
+        ) from exc
+
+
+def _enforce_project_rate_limit(request: Request, settings: Settings) -> None:
+    try:
+        quota_store = get_quota_store(settings)
+        enforce_auxiliary_rate_limit(
+            request=request,
+            settings=settings,
+            store=quota_store,
+            scope="project_ops_min",
+            limit_per_minute=settings.project_ops_per_minute,
+        )
+    except UntrustedClientIPHeaderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "UNTRUSTED_CLIENT_IP",
+                "message": "Unable to verify client connection address.",
+                "preserve_input": True,
+            },
+        ) from exc
+    except ClientRateLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(max(1, exc.retry_after))},
+            detail={
+                "code": "PROJECT_RATE_LIMIT_EXCEEDED",
+                "message": str(exc),
+                "retry_after": max(1, exc.retry_after),
+                "preserve_input": True,
+            },
+        ) from exc
+    except QuotaStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "QUOTA_STORE_UNAVAILABLE",
+                "message": "Rate-limit service is temporarily unavailable.",
+                "preserve_input": True,
+            },
+        ) from exc
+
+
+@router.get("/api/auth/me", response_model=UserProfileResponse)
+def get_authenticated_profile(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> UserProfileResponse:
+    """Return the verified authenticated user's profile without exposing credentials."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        return store.ensure_profile(current_user)
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc)},
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc), "preserve_input": True},
+        ) from exc
+
+
+@router.get("/api/projects", response_model=ProjectListResponse)
+def list_user_projects(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> ProjectListResponse:
+    """List cloud projects belonging strictly to the authenticated user (zero Gemini calls)."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        return ProjectListResponse(projects=store.list_projects(current_user))
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc), "preserve_input": True},
+        ) from exc
+
+
+@router.post(
+    "/api/projects",
+    response_model=CloudProjectRecord,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_user_project(
+    payload: ProjectCreateOrUpdateRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> CloudProjectRecord:
+    """Persist a new scoping project under the verified authenticated owner (zero Gemini calls)."""
+    _enforce_project_rate_limit(request, settings)
+    project_id = payload.state.analysis.analysis_id.strip()
+    if not project_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "INVALID_PROJECT_ID", "message": "Project ID cannot be empty.", "preserve_input": True},
+        )
+    try:
+        return store.save_project(current_user, project_id, payload)
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc), "preserve_input": True},
+        ) from exc
+    except ProjectVersionConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "VERSION_CONFLICT",
+                "message": str(exc),
+                "server_project": exc.server_project.model_dump(mode="json")
+                if exc.server_project
+                else None,
+                "preserve_input": True,
+            },
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc), "preserve_input": True},
+        ) from exc
+
+
+@router.post(
+    "/api/projects/example",
+    response_model=CloudProjectRecord,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_example_project(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> CloudProjectRecord:
+    """Deterministically create a labelled illustrative Example Project with zero Gemini calls."""
+    _enforce_project_rate_limit(request, settings)
+    example_state = build_example_project_state()
+    req = ProjectCreateOrUpdateRequest(
+        project_name="Clinic Booking Portal (Illustrative Example)",
+        state=example_state,
+        expected_version=None,
+        is_example=True,
+    )
+    try:
+        return store.save_project(
+            current_user, example_state.analysis.analysis_id, req
+        )
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc)},
+        ) from exc
+
+
+@router.post("/api/projects/migrate", response_model=ProjectMigrationResponse)
+def migrate_local_projects(
+    payload: ProjectMigrationRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> ProjectMigrationResponse:
+    """Idempotently migrate selected localStorage projects into the owner's cloud workspace."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        return store.migrate_projects(current_user, payload.items)
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc), "preserve_input": True},
+        ) from exc
+
+
+@router.get("/api/projects/{project_id}", response_model=CloudProjectRecord)
+def get_user_project(
+    project_id: str,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> CloudProjectRecord:
+    """Retrieve a full cloud project owned by the authenticated user."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        return store.get_project(current_user, project_id)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "PROJECT_NOT_FOUND", "message": str(exc)},
+        ) from exc
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc)},
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc)},
+        ) from exc
+
+
+@router.put("/api/projects/{project_id}", response_model=CloudProjectRecord)
+def update_user_project(
+    project_id: str,
+    payload: ProjectCreateOrUpdateRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> CloudProjectRecord:
+    """Save updates to an existing cloud project with optimistic concurrency checks."""
+    _enforce_project_rate_limit(request, settings)
+    if payload.state.analysis.analysis_id.strip() != project_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "PROJECT_ID_MISMATCH",
+                "message": "Project path ID does not match payload analysis ID.",
+                "preserve_input": True,
+            },
+        )
+    try:
+        return store.save_project(current_user, project_id, payload)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "PROJECT_NOT_FOUND", "message": str(exc), "preserve_input": True},
+        ) from exc
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc), "preserve_input": True},
+        ) from exc
+    except ProjectVersionConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "VERSION_CONFLICT",
+                "message": str(exc),
+                "server_project": exc.server_project.model_dump(mode="json")
+                if exc.server_project
+                else None,
+                "preserve_input": True,
+            },
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc), "preserve_input": True},
+        ) from exc
+
+
+@router.delete("/api/projects/{project_id}")
+def delete_user_project(
+    project_id: str,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Delete an owned cloud project (zero Gemini calls)."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        store.delete_project(current_user, project_id)
+        return {"deleted": True, "id": project_id}
+    except ProjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "PROJECT_NOT_FOUND", "message": str(exc)},
+        ) from exc
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc)},
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc)},
+        ) from exc

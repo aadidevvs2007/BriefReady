@@ -13,10 +13,18 @@ import {
   analyzeProjectRequest,
   analyzeSampleDemo,
   ApiError,
+  createCloudExampleProject,
+  createCloudProject,
+  deleteCloudProject,
   fetchSamplePresets,
+  getCloudProject,
+  listCloudProjects,
+  migrateLocalProjectsToCloud,
   rebuildBrief,
+  updateCloudProject,
 } from "@/lib/api";
 import { useBackendWakeup } from "@/hooks/useBackendWakeup";
+import { useOptionalAuth } from "@/contexts/AuthContext";
 import { ILLUSTRATIVE_SAMPLES } from "@/lib/samples";
 import { MAX_REQUEST_CHARS } from "@/lib/utils";
 import {
@@ -35,11 +43,17 @@ import {
   mergeChecklistPreservingState,
 } from "@/lib/briefMerge";
 import {
+  clearPendingCloudDraft,
+  deleteLocalProject,
   getActiveProjectId,
+  loadAllLocalProjectsForMigration,
+  loadPendingCloudDraft,
   loadPersistedProject,
   loadProjectIndex,
+  savePendingCloudDraft,
   savePersistedProject,
   setActiveProjectId,
+  setLocalProjectArchived,
 } from "@/lib/persistence";
 import type {
   AnalysisCounts,
@@ -50,12 +64,17 @@ import type {
   BriefMergeConflict,
   ClarificationResponseState,
   ClassificationStatus,
+  CloudProjectRecord,
+  CloudProjectSummary,
+  CloudSyncStatus,
   DecisionLedgerEntry,
   DeliverableChecklistItem,
   EditableBriefFieldsMap,
   EvidenceMatch,
   GeneratedBrief,
+  PersistedProjectState,
   PersistedProjectSummary,
+  ProjectMigrationResponse,
   ReadinessAssessment,
   Requirement,
   RiskSeverity,
@@ -146,6 +165,49 @@ interface AnalysisContextValue {
   setFocusedRequirementId: (reqId: string | null) => void;
   focusRequirementInDashboard: (reqId: string) => void;
   createDecisionFromRisk: (risk: ScopeRiskItem) => DecisionLedgerEntry | null;
+  isCloudAuthEnabled: boolean;
+  cloudProjects: CloudProjectSummary[];
+  cloudProjectsLoading: boolean;
+  cloudProjectsError: string | null;
+  activeCloudVersion: number | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudSyncError: string | null;
+  cloudConflictProject: CloudProjectRecord | null;
+  localMigrationCandidates: PersistedProjectState[];
+  migrationResult: ProjectMigrationResponse | null;
+  isMigratingLocal: boolean;
+  isCreatingExample: boolean;
+  migrationDismissed: boolean;
+  refreshCloudProjects: () => Promise<void>;
+  openCloudProject: (projectId: string) => Promise<boolean>;
+  saveCurrentProjectToCloud: (options?: {
+    forceOverwrite?: boolean;
+  }) => Promise<boolean>;
+  reloadCloudConflictProject: () => Promise<boolean>;
+  deleteCloudProjectById: (projectId: string) => Promise<boolean>;
+  createExampleProjectInCloud: () => Promise<CloudProjectRecord | null>;
+  migrateSelectedLocalProjects: (
+    projectIds: string[]
+  ) => Promise<ProjectMigrationResponse | null>;
+  startNewProjectWorkspace: () => void;
+  dismissMigrationPrompt: () => void;
+  projectTitle: string;
+  updateProjectTitle: (nextTitle: string) => void;
+  projectArchived: boolean;
+  projectLastOpenedAt: string | null;
+  buildActiveProjectStateSnapshot: () => PersistedProjectState | null;
+  importBackupProject: (
+    normalizedState: PersistedProjectState
+  ) => Promise<{ ok: boolean; error: string | null; projectId: string | null }>;
+  toggleProjectArchiveById: (
+    projectId: string,
+    archived: boolean
+  ) => Promise<boolean>;
+  deleteLocalProjectById: (projectId: string) => void;
+  onboardingOpen: boolean;
+  setOnboardingOpen: (open: boolean) => void;
+  onboardingDismissed: boolean;
+  dismissOnboarding: () => void;
 }
 
 const AnalysisContext = createContext<AnalysisContextValue | undefined>(
@@ -213,6 +275,12 @@ export function AnalysisProvider({
   children: React.ReactNode;
   wakeupOptions?: AnalysisProviderWakeupOptions;
 }) {
+  const auth = useOptionalAuth();
+  const isCloudAuthEnabled = Boolean(auth?.isSupabaseEnabled);
+  const currentUser = auth?.user ?? null;
+  const accessToken = auth?.accessToken ?? null;
+  const isLoadingAuthSession = Boolean(auth?.isLoadingSession);
+
   const [originalRequest, setOriginalRequest] = useState("");
   const [optionalProjectType, setOptionalProjectType] = useState("");
   const [samples, setSamples] =
@@ -285,54 +353,236 @@ export function AnalysisProvider({
   >(null);
   const [storageReady, setStorageReady] = useState(false);
 
+  const [cloudProjects, setCloudProjects] = useState<CloudProjectSummary[]>([]);
+  const [cloudProjectsLoading, setCloudProjectsLoading] = useState(false);
+  const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(
+    null
+  );
+  const [activeCloudVersion, setActiveCloudVersion] = useState<number | null>(
+    null
+  );
+  const [cloudSyncStatus, setCloudSyncStatus] =
+    useState<CloudSyncStatus>("idle");
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudConflictProject, setCloudConflictProject] =
+    useState<CloudProjectRecord | null>(null);
+  const [localMigrationCandidates, setLocalMigrationCandidates] = useState<
+    PersistedProjectState[]
+  >([]);
+  const [migrationResult, setMigrationResult] =
+    useState<ProjectMigrationResponse | null>(null);
+  const [isMigratingLocal, setIsMigratingLocal] = useState(false);
+  const [isCreatingExample, setIsCreatingExample] = useState(false);
+  const [migrationDismissed, setMigrationDismissed] = useState(false);
+  const [projectTitle, setProjectTitle] = useState("");
+  const [projectArchived, setProjectArchived] = useState(false);
+  const [projectArchivedAt, setProjectArchivedAt] = useState<string | null>(
+    null
+  );
+  const [projectLastOpenedAt, setProjectLastOpenedAt] = useState<string | null>(
+    null
+  );
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
   useEffect(() => {
-    // Hydrate persisted active project state on client mount
+    if (typeof window === "undefined") return;
+    try {
+      const dismissed =
+        window.localStorage.getItem("briefready:v1:onboarding_dismissed") ===
+        "true";
+      setOnboardingDismissed(dismissed);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  const dismissOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    setOnboardingDismissed(true);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          "briefready:v1:onboarding_dismissed",
+          "true"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  }, []);
+
+  const prevUserIdRef = useRef<string | null>(null);
+  const hydratingCloudRef = useRef(false);
+  const cloudDirtyRef = useRef(false);
+  const cloudSaveTimerRef = useRef<number | null>(null);
+  const cloudSaveInFlightRef = useRef(false);
+  const cloudSaveQueuedRef = useRef(false);
+  const activeCloudVersionRef = useRef<number | null>(null);
+
+  const markCloudDirty = useCallback(() => {
+    cloudDirtyRef.current = true;
+    if (isCloudAuthEnabled && currentUser) {
+      setCloudSyncStatus((prev) =>
+        prev === "conflict" || prev === "saving" ? prev : "pending"
+      );
+    }
+  }, [currentUser, isCloudAuthEnabled]);
+
+  const latestSnapshotRef = useRef({
+    analysis,
+    projectTitle,
+    projectArchived,
+    projectArchivedAt,
+    projectLastOpenedAt,
+    clarificationResponses,
+    decisionLedger,
+    editableBrief,
+    checklist,
+    editedBriefFields,
+    removedChecklistIds,
+    briefMergeConflicts,
+  });
+  latestSnapshotRef.current = {
+    analysis,
+    projectTitle,
+    projectArchived,
+    projectArchivedAt,
+    projectLastOpenedAt,
+    clarificationResponses,
+    decisionLedger,
+    editableBrief,
+    checklist,
+    editedBriefFields,
+    removedChecklistIds,
+    briefMergeConflicts,
+  };
+
+  useEffect(() => {
+    activeCloudVersionRef.current = activeCloudVersion;
+  }, [activeCloudVersion]);
+
+  const resetActiveWorkspaceState = useCallback(() => {
+    if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    cloudDirtyRef.current = false;
+    cloudSaveQueuedRef.current = false;
+    activeCloudVersionRef.current = null;
+    setAnalysis(null);
+    setEditableBrief(null);
+    setChecklist([]);
+    setClarificationResponses({});
+    setDecisionLedger([]);
+    setSelectedDecisionId(null);
+    setEditedBriefFields({});
+    setRemovedChecklistIds([]);
+    setBriefMergeConflicts([]);
+    setFocusedRequirementId(null);
+    setActiveEvidence(null);
+    setOriginalRequest("");
+    setOptionalProjectType("");
+    setErrorMessage(null);
+    setErrorCode(null);
+    setActiveCloudVersion(null);
+    setCloudSyncStatus("idle");
+    setCloudSyncError(null);
+    setCloudConflictProject(null);
+    setProjectTitle("");
+    setProjectArchived(false);
+    setProjectArchivedAt(null);
+    setProjectLastOpenedAt(null);
+  }, []);
+
+  const hydrateFromPersistedState = useCallback(
+    (saved: PersistedProjectState) => {
+      hydratingCloudRef.current = true;
+      cloudDirtyRef.current = false;
+      const derivedTitle =
+        saved.projectTitle?.trim() ||
+        saved.editableBrief?.project_overview
+          ?.split(".")[0]
+          ?.slice(0, 120)
+          ?.trim() ||
+        saved.analysis.project_type ||
+        "Untitled Scoping Project";
+      setProjectTitle(derivedTitle);
+      setProjectArchived(Boolean(saved.archived));
+      setProjectArchivedAt(saved.archivedAt ?? null);
+      setProjectLastOpenedAt(saved.lastOpenedAt ?? new Date().toISOString());
+      setAnalysis(saved.analysis);
+      setEditableBrief(saved.editableBrief ?? saved.analysis.generated_brief);
+      setChecklist(
+        saved.checklist.length > 0
+          ? saved.checklist
+          : saved.analysis.deliverables_checklist
+      );
+      setClarificationResponses(saved.clarificationResponses);
+      setDecisionLedger(
+        saved.decisionLedger.length > 0
+          ? saved.decisionLedger
+          : buildInitialDecisionLedger(
+              saved.analysis,
+              saved.clarificationResponses
+            )
+      );
+      setSelectedDecisionId(saved.decisionLedger[0]?.id ?? null);
+      setEditedBriefFields(saved.editedBriefFields ?? {});
+      setRemovedChecklistIds(saved.removedChecklistIds ?? []);
+      setBriefMergeConflicts(saved.briefMergeConflicts ?? []);
+      setFocusedRequirementId(null);
+      setOriginalRequest(saved.analysis.original_request);
+      setOptionalProjectType(saved.analysis.project_type);
+      const firstWithEvidence = saved.analysis.requirements.find(
+        (r) => r.evidence_verified && r.evidence_matches.length > 0
+      );
+      setActiveEvidence(
+        firstWithEvidence
+          ? {
+              id: firstWithEvidence.id,
+              label: `${firstWithEvidence.id}: ${firstWithEvidence.title}`,
+              matches: firstWithEvidence.evidence_matches,
+            }
+          : null
+      );
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          hydratingCloudRef.current = false;
+        }, 0);
+      } else {
+        hydratingCloudRef.current = false;
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    // Hydrate local-only project state ONLY when Supabase cloud auth is disabled.
+    if (isCloudAuthEnabled) {
+      setStorageReady(true);
+      return;
+    }
     const activeId = getActiveProjectId();
     const index = loadProjectIndex();
     setProjectIndex(index);
     if (activeId) {
       const saved = loadPersistedProject(activeId);
       if (saved) {
-        setAnalysis(saved.analysis);
-        setEditableBrief(saved.editableBrief ?? saved.analysis.generated_brief);
-        setChecklist(
-          saved.checklist.length > 0
-            ? saved.checklist
-            : saved.analysis.deliverables_checklist
-        );
-        setClarificationResponses(saved.clarificationResponses);
-        setDecisionLedger(
-          saved.decisionLedger.length > 0
-            ? saved.decisionLedger
-            : buildInitialDecisionLedger(
-                saved.analysis,
-                saved.clarificationResponses
-              )
-        );
-        setEditedBriefFields(saved.editedBriefFields ?? {});
-        setRemovedChecklistIds(saved.removedChecklistIds ?? []);
-        setBriefMergeConflicts(saved.briefMergeConflicts ?? []);
-        const firstWithEvidence = saved.analysis.requirements.find(
-          (r) => r.evidence_verified && r.evidence_matches.length > 0
-        );
-        setActiveEvidence(
-          firstWithEvidence
-            ? {
-                id: firstWithEvidence.id,
-                label: `${firstWithEvidence.id}: ${firstWithEvidence.title}`,
-                matches: firstWithEvidence.evidence_matches,
-              }
-            : null
-        );
+        hydrateFromPersistedState(saved);
       }
     }
     setStorageReady(true);
-  }, []);
+  }, [hydrateFromPersistedState, isCloudAuthEnabled]);
 
   useEffect(() => {
-    if (!storageReady || !analysis) return;
+    if (isCloudAuthEnabled || !storageReady || !analysis) return;
     savePersistedProject({
       version: 1,
+      projectTitle: projectTitle.trim() || null,
+      archived: projectArchived,
+      archivedAt: projectArchivedAt,
+      lastOpenedAt: projectLastOpenedAt,
       analysis,
       clarificationResponses,
       decisionLedger,
@@ -345,7 +595,12 @@ export function AnalysisProvider({
     });
     setProjectIndex(loadProjectIndex());
   }, [
+    isCloudAuthEnabled,
     storageReady,
+    projectTitle,
+    projectArchived,
+    projectArchivedAt,
+    projectLastOpenedAt,
     analysis,
     clarificationResponses,
     decisionLedger,
@@ -354,6 +609,275 @@ export function AnalysisProvider({
     editedBriefFields,
     removedChecklistIds,
     briefMergeConflicts,
+  ]);
+
+  const refreshCloudProjects = useCallback(async () => {
+    if (!isCloudAuthEnabled || !accessToken || !currentUser) {
+      setCloudProjects([]);
+      return;
+    }
+    setCloudProjectsLoading(true);
+    setCloudProjectsError(null);
+    try {
+      const projects = await listCloudProjects(accessToken);
+      setCloudProjects(projects);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setCloudProjectsError(err.message);
+      } else {
+        setCloudProjectsError(
+          "Could not load saved cloud projects from the BriefReady backend."
+        );
+      }
+    } finally {
+      setCloudProjectsLoading(false);
+    }
+  }, [accessToken, currentUser, isCloudAuthEnabled]);
+
+  useEffect(() => {
+    if (!isCloudAuthEnabled) return;
+    if (isLoadingAuthSession) return;
+
+    const nextUserId = currentUser?.id ?? null;
+    if (prevUserIdRef.current !== nextUserId) {
+      prevUserIdRef.current = nextUserId;
+      resetActiveWorkspaceState();
+      setMigrationResult(null);
+      setMigrationDismissed(false);
+
+      if (!nextUserId) {
+        setCloudProjects([]);
+        setCloudProjectsError(null);
+        setLocalMigrationCandidates([]);
+        return;
+      }
+
+      setLocalMigrationCandidates(loadAllLocalProjectsForMigration());
+      const draft = loadPendingCloudDraft(nextUserId);
+      if (draft) {
+        hydrateFromPersistedState(draft.state);
+        activeCloudVersionRef.current = draft.expectedVersion;
+        setActiveCloudVersion(draft.expectedVersion);
+        setCloudSyncStatus("error");
+        setCloudSyncError(
+          "Recovered an unsaved draft after a previous cloud save failure. Click Retry Save to sync it to your account."
+        );
+      }
+    }
+
+    if (nextUserId && accessToken) {
+      void refreshCloudProjects();
+    }
+  }, [
+    accessToken,
+    currentUser?.id,
+    hydrateFromPersistedState,
+    isCloudAuthEnabled,
+    isLoadingAuthSession,
+    refreshCloudProjects,
+    resetActiveWorkspaceState,
+  ]);
+
+  const saveCurrentProjectToCloud = useCallback(
+    async (options?: { forceOverwrite?: boolean }): Promise<boolean> => {
+      if (!isCloudAuthEnabled || !currentUser || !accessToken) return false;
+      const snap = latestSnapshotRef.current;
+      if (!snap.analysis) return false;
+
+      if (cloudSaveInFlightRef.current) {
+        cloudSaveQueuedRef.current = true;
+        return false;
+      }
+
+      const statePayload: PersistedProjectState = {
+        version: 1,
+        projectTitle: snap.projectTitle.trim() || null,
+        archived: snap.projectArchived,
+        archivedAt: snap.projectArchivedAt,
+        lastOpenedAt: snap.projectLastOpenedAt,
+        analysis: snap.analysis,
+        clarificationResponses: snap.clarificationResponses,
+        decisionLedger: snap.decisionLedger,
+        editableBrief: snap.editableBrief,
+        checklist: snap.checklist,
+        editedBriefFields: snap.editedBriefFields,
+        removedChecklistIds: snap.removedChecklistIds,
+        briefMergeConflicts: snap.briefMergeConflicts,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const projectId = snap.analysis.analysis_id;
+      const expectedVersion = options?.forceOverwrite
+        ? cloudConflictProject?.version ?? activeCloudVersionRef.current
+        : activeCloudVersionRef.current;
+
+      const isBrowserOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+      if (isBrowserOffline || connectionState === "error") {
+        savePendingCloudDraft(
+          currentUser.id,
+          projectId,
+          expectedVersion,
+          statePayload
+        );
+        setCloudSyncStatus("offline");
+        setCloudSyncError(
+          "You appear offline or disconnected from the backend API. Your edits are kept safely in this workspace—click Retry Cloud Save once reconnected."
+        );
+        return false;
+      }
+
+      cloudSaveInFlightRef.current = true;
+      cloudDirtyRef.current = false;
+      setCloudSyncStatus("saving");
+      setCloudSyncError(null);
+
+      const resolvedProjectName =
+        snap.projectTitle.trim() ||
+        snap.editableBrief?.project_overview?.split(".")[0]?.slice(0, 120) ||
+        snap.analysis.project_type ||
+        "Untitled Project";
+
+      try {
+        const record =
+          expectedVersion === null
+            ? await createCloudProject(accessToken, {
+                project_name: resolvedProjectName,
+                expected_version: null,
+                state: statePayload,
+              })
+            : await updateCloudProject(accessToken, projectId, {
+                project_name: resolvedProjectName,
+                expected_version: expectedVersion,
+                state: statePayload,
+              });
+
+        activeCloudVersionRef.current = record.version;
+        setActiveCloudVersion(record.version);
+        setCloudSyncStatus("saved");
+        setCloudSyncError(null);
+        setCloudConflictProject(null);
+        clearPendingCloudDraft(currentUser.id);
+        setCloudProjects((prev) => {
+          const summary: CloudProjectSummary = {
+            id: record.id,
+            owner_id: record.owner_id,
+            project_name: record.project_name,
+            project_type: record.project_type,
+            snippet: record.snippet,
+            schema_version: record.schema_version,
+            version: record.version,
+            readiness_score: record.readiness_score,
+            readiness_classification: record.readiness_classification,
+            unresolved_decisions: record.unresolved_decisions,
+            total_decisions: record.total_decisions,
+            is_example: record.is_example,
+            archived: Boolean(record.archived ?? record.state?.archived),
+            archived_at: record.archived_at ?? record.state?.archivedAt ?? null,
+            last_opened_at:
+              record.last_opened_at ?? record.state?.lastOpenedAt ?? null,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+          };
+          const filtered = prev.filter((p) => p.id !== record.id);
+          return [summary, ...filtered];
+        });
+        return true;
+      } catch (err) {
+        savePendingCloudDraft(
+          currentUser.id,
+          projectId,
+          expectedVersion,
+          statePayload
+        );
+        if (err instanceof ApiError && err.status === 409) {
+          setCloudSyncStatus("conflict");
+          setCloudConflictProject(err.serverProject ?? null);
+          setCloudSyncError(
+            err.message ||
+              "This project was updated in another session. Review whether to load the server version or save your current edits."
+          );
+        } else if (err instanceof ApiError) {
+          setCloudSyncStatus("error");
+          setCloudSyncError(
+            `${err.message} Your local edits remain safely in this workspace—click Retry Save when connected.`
+          );
+        } else {
+          setCloudSyncStatus("error");
+          setCloudSyncError(
+            "Unable to save changes to your cloud project right now. Your edits remain safely in this workspace."
+          );
+        }
+        return false;
+      } finally {
+        cloudSaveInFlightRef.current = false;
+        if (cloudSaveQueuedRef.current) {
+          cloudSaveQueuedRef.current = false;
+          if (!cloudConflictProject) {
+            void saveCurrentProjectToCloud();
+          }
+        }
+      }
+    },
+    [
+      accessToken,
+      cloudConflictProject,
+      connectionState,
+      currentUser,
+      isCloudAuthEnabled,
+    ]
+  );
+
+  useEffect(() => {
+    if (
+      !isCloudAuthEnabled ||
+      !currentUser ||
+      !accessToken ||
+      !analysis ||
+      hydratingCloudRef.current ||
+      !cloudDirtyRef.current ||
+      cloudSyncStatus === "conflict"
+    ) {
+      return;
+    }
+
+    if (cloudSyncStatus === "saved" || cloudSyncStatus === "idle") {
+      setCloudSyncStatus("pending");
+    }
+
+    if (typeof window === "undefined") return;
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+    }
+    const delayMs = activeCloudVersionRef.current === null ? 150 : 650;
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      cloudSaveTimerRef.current = null;
+      void saveCurrentProjectToCloud();
+    }, delayMs);
+
+    return () => {
+      if (cloudSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    accessToken,
+    analysis,
+    projectTitle,
+    projectArchived,
+    projectArchivedAt,
+    briefMergeConflicts,
+    checklist,
+    clarificationResponses,
+    cloudSyncStatus,
+    currentUser,
+    decisionLedger,
+    editableBrief,
+    editedBriefFields,
+    isCloudAuthEnabled,
+    removedChecklistIds,
+    saveCurrentProjectToCloud,
   ]);
 
   const readinessAssessment = useMemo<ReadinessAssessment | null>(() => {
@@ -366,37 +890,59 @@ export function AnalysisProvider({
     });
   }, [analysis, decisionLedger, checklist, editableBrief]);
 
-  const applyNewAnalysis = useCallback((result: AnalysisResponse) => {
-    const initialClarifications = buildInitialClarificationState(result);
-    const initialLedger = buildInitialDecisionLedger(
-      result,
-      initialClarifications
-    );
-    setAnalysis(result);
-    setEditableBrief(result.generated_brief);
-    setChecklist(result.deliverables_checklist);
-    setClarificationResponses(initialClarifications);
-    setDecisionLedger(initialLedger);
-    setSelectedDecisionId(initialLedger[0]?.id ?? null);
-    setEditedBriefFields({});
-    setRemovedChecklistIds([]);
-    setBriefMergeConflicts([]);
-    setFocusedRequirementId(null);
-    setActiveProjectId(result.analysis_id);
+  const applyNewAnalysis = useCallback(
+    (result: AnalysisResponse) => {
+      const initialClarifications = buildInitialClarificationState(result);
+      const initialLedger = buildInitialDecisionLedger(
+        result,
+        initialClarifications
+      );
+      cloudDirtyRef.current = Boolean(isCloudAuthEnabled && currentUser);
+      activeCloudVersionRef.current = null;
+      setActiveCloudVersion(null);
+      setCloudSyncStatus(isCloudAuthEnabled && currentUser ? "pending" : "idle");
+      setCloudSyncError(null);
+      setCloudConflictProject(null);
+      setProjectTitle(
+        result.generated_brief.project_overview
+          ?.split(".")[0]
+          ?.slice(0, 120)
+          ?.trim() ||
+          result.project_type ||
+          "Untitled Scoping Project"
+      );
+      setProjectArchived(false);
+      setProjectArchivedAt(null);
+      setProjectLastOpenedAt(new Date().toISOString());
+      setAnalysis(result);
+      setEditableBrief(result.generated_brief);
+      setChecklist(result.deliverables_checklist);
+      setClarificationResponses(initialClarifications);
+      setDecisionLedger(initialLedger);
+      setSelectedDecisionId(initialLedger[0]?.id ?? null);
+      setEditedBriefFields({});
+      setRemovedChecklistIds([]);
+      setBriefMergeConflicts([]);
+      setFocusedRequirementId(null);
+      if (!isCloudAuthEnabled) {
+        setActiveProjectId(result.analysis_id);
+      }
 
-    const firstWithEvidence = result.requirements.find(
-      (r) => r.evidence_verified && r.evidence_matches.length > 0
-    );
-    setActiveEvidence(
-      firstWithEvidence
-        ? {
-            id: firstWithEvidence.id,
-            label: `${firstWithEvidence.id}: ${firstWithEvidence.title}`,
-            matches: firstWithEvidence.evidence_matches,
-          }
-        : null
-    );
-  }, []);
+      const firstWithEvidence = result.requirements.find(
+        (r) => r.evidence_verified && r.evidence_matches.length > 0
+      );
+      setActiveEvidence(
+        firstWithEvidence
+          ? {
+              id: firstWithEvidence.id,
+              label: `${firstWithEvidence.id}: ${firstWithEvidence.title}`,
+              matches: firstWithEvidence.evidence_matches,
+            }
+          : null
+      );
+    },
+    [currentUser, isCloudAuthEnabled]
+  );
 
   const validateBeforeSubmit = useCallback((): string | null => {
     if (!originalRequest.trim()) {
@@ -631,6 +1177,7 @@ export function AnalysisProvider({
         editedFields: editedBriefFields,
         existingConflicts: briefMergeConflicts,
       });
+      cloudDirtyRef.current = true;
       setEditableBrief(mergedBrief);
       setBriefMergeConflicts(conflicts);
       setChecklist((prevChecklist) =>
@@ -669,6 +1216,7 @@ export function AnalysisProvider({
         requirements: updatedReqs,
         counts: localComputeCounts(updatedReqs, analysis, decisionLedger),
       };
+      cloudDirtyRef.current = true;
       setAnalysis(updatedAnalysis);
       await syncRebuiltBrief(
         updatedAnalysis,
@@ -681,6 +1229,7 @@ export function AnalysisProvider({
 
   const updateDeveloperNote = useCallback(
     (questionId: string, note: string) => {
+      cloudDirtyRef.current = true;
       setClarificationResponses((prev) => ({
         ...prev,
         [questionId]: {
@@ -706,6 +1255,7 @@ export function AnalysisProvider({
 
   const selectSuggestedOption = useCallback(
     (questionId: string, option: string) => {
+      cloudDirtyRef.current = true;
       setClarificationResponses((prev) => ({
         ...prev,
         [questionId]: {
@@ -727,6 +1277,7 @@ export function AnalysisProvider({
 
   const updateClientResponseDraft = useCallback(
     (questionId: string, draft: string) => {
+      cloudDirtyRef.current = true;
       setClarificationResponses((prev) => ({
         ...prev,
         [questionId]: {
@@ -810,6 +1361,7 @@ export function AnalysisProvider({
       const nextLedger = decisionLedger.map((d) =>
         d.id === decisionId ? applied.updated : d
       );
+      cloudDirtyRef.current = true;
       setDecisionLedger(nextLedger);
 
       // Bidirectional sync back to ClarificationResponses when linked to a question
@@ -878,6 +1430,7 @@ export function AnalysisProvider({
         existingEntries: decisionLedger,
         ...params,
       });
+      markCloudDirty();
       setDecisionLedger((prev) => [created, ...prev]);
       setSelectedDecisionId(created.id);
       return created;
@@ -885,29 +1438,54 @@ export function AnalysisProvider({
     [analysis, decisionLedger]
   );
 
-  const switchPersistedProject = useCallback((projectId: string): boolean => {
-    const loaded = loadPersistedProject(projectId);
-    if (!loaded) return false;
-    setAnalysis(loaded.analysis);
-    setEditableBrief(loaded.editableBrief ?? loaded.analysis.generated_brief);
-    setChecklist(
-      loaded.checklist.length > 0
-        ? loaded.checklist
-        : loaded.analysis.deliverables_checklist
-    );
-    setClarificationResponses(loaded.clarificationResponses);
-    setDecisionLedger(loaded.decisionLedger);
-    setSelectedDecisionId(loaded.decisionLedger[0]?.id ?? null);
-    setEditedBriefFields(loaded.editedBriefFields ?? {});
-    setRemovedChecklistIds(loaded.removedChecklistIds ?? []);
-    setBriefMergeConflicts(loaded.briefMergeConflicts ?? []);
-    setFocusedRequirementId(null);
-    setActiveProjectId(loaded.analysis.analysis_id);
-    return true;
-  }, []);
+  const switchPersistedProject = useCallback(
+    (projectId: string): boolean => {
+      const loaded = loadPersistedProject(projectId);
+      if (!loaded) return false;
+      const stamped: PersistedProjectState = {
+        ...loaded,
+        lastOpenedAt: new Date().toISOString(),
+      };
+      hydrateFromPersistedState(stamped);
+      setActiveProjectId(loaded.analysis.analysis_id);
+      return true;
+    },
+    [hydrateFromPersistedState]
+  );
+
+  const updateProjectTitle = useCallback(
+    (nextTitle: string) => {
+      markCloudDirty();
+      setProjectTitle(nextTitle.slice(0, 200));
+    },
+    [markCloudDirty]
+  );
+
+  const buildActiveProjectStateSnapshot =
+    useCallback((): PersistedProjectState | null => {
+      const snap = latestSnapshotRef.current;
+      if (!snap.analysis) return null;
+      return {
+        version: 1,
+        projectTitle: snap.projectTitle.trim() || null,
+        archived: snap.projectArchived,
+        archivedAt: snap.projectArchivedAt,
+        lastOpenedAt: snap.projectLastOpenedAt,
+        analysis: snap.analysis,
+        clarificationResponses: snap.clarificationResponses,
+        decisionLedger: snap.decisionLedger,
+        editableBrief: snap.editableBrief,
+        checklist: snap.checklist,
+        editedBriefFields: snap.editedBriefFields,
+        removedChecklistIds: snap.removedChecklistIds,
+        briefMergeConflicts: snap.briefMergeConflicts,
+        updatedAt: new Date().toISOString(),
+      };
+    }, []);
 
   const updateBriefField = useCallback(
     <K extends keyof GeneratedBrief>(field: K, value: GeneratedBrief[K]) => {
+      cloudDirtyRef.current = true;
       setEditableBrief((prev) => (prev ? { ...prev, [field]: value } : prev));
       setEditedBriefFields((prev) =>
         prev[field] ? prev : { ...prev, [field]: true }
@@ -917,6 +1495,7 @@ export function AnalysisProvider({
   );
 
   const toggleChecklistItem = useCallback((itemId: string) => {
+    cloudDirtyRef.current = true;
     setChecklist((prev) =>
       prev.map((item) =>
         item.id === itemId ? { ...item, completed: !item.completed } : item
@@ -927,6 +1506,7 @@ export function AnalysisProvider({
   const addChecklistItem = useCallback((title: string) => {
     const trimmed = title.trim();
     if (!trimmed) return;
+    cloudDirtyRef.current = true;
     const uniqueSuffix =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID().slice(0, 8)
@@ -947,6 +1527,7 @@ export function AnalysisProvider({
   const removeChecklistItem = useCallback(
     (itemId: string) => {
       const target = checklist.find((item) => item.id === itemId);
+      cloudDirtyRef.current = true;
       setChecklist((prev) => prev.filter((item) => item.id !== itemId));
       if (target && !target.id.startsWith("DEL-CUSTOM-")) {
         const deletionKey = getChecklistDeletionKey(target);
@@ -960,6 +1541,7 @@ export function AnalysisProvider({
 
   const resolveBriefConflict = useCallback(
     (conflictId: string, strategy: "merge" | "keep_user") => {
+      cloudDirtyRef.current = true;
       const target = briefMergeConflicts.find((c) => c.id === conflictId);
       if (!target) {
         setBriefMergeConflicts((prev) =>
@@ -1047,11 +1629,294 @@ export function AnalysisProvider({
         evidenceVerified: Boolean(firstReq?.evidence_verified && risk.evidence_quote),
         linkedContradictionId: risk.linked_contradiction_id,
       });
+      markCloudDirty();
       setDecisionLedger((prev) => [created, ...prev]);
       setSelectedDecisionId(created.id);
       return created;
     },
     [analysis, decisionLedger]
+  );
+
+  const applyCloudRecord = useCallback(
+    (record: CloudProjectRecord) => {
+      hydrateFromPersistedState(record.state);
+      activeCloudVersionRef.current = record.version;
+      setActiveCloudVersion(record.version);
+      setCloudSyncStatus("saved");
+      setCloudSyncError(null);
+      setCloudConflictProject(null);
+      if (currentUser) {
+        clearPendingCloudDraft(currentUser.id);
+      }
+    },
+    [currentUser, hydrateFromPersistedState]
+  );
+
+  const openCloudProject = useCallback(
+    async (projectId: string): Promise<boolean> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser) return false;
+      setCloudProjectsError(null);
+      try {
+        const record = await getCloudProject(accessToken, projectId);
+        applyCloudRecord(record);
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setCloudProjectsError(err.message);
+        } else {
+          setCloudProjectsError(
+            "Could not load the selected project from cloud storage."
+          );
+        }
+        return false;
+      }
+    },
+    [accessToken, applyCloudRecord, currentUser, isCloudAuthEnabled]
+  );
+
+  const reloadCloudConflictProject = useCallback(async (): Promise<boolean> => {
+    if (!isCloudAuthEnabled || !accessToken || !currentUser) return false;
+    if (cloudConflictProject) {
+      applyCloudRecord(cloudConflictProject);
+      await refreshCloudProjects();
+      return true;
+    }
+    if (!analysis) return false;
+    const ok = await openCloudProject(analysis.analysis_id);
+    if (ok) await refreshCloudProjects();
+    return ok;
+  }, [
+    accessToken,
+    analysis,
+    applyCloudRecord,
+    cloudConflictProject,
+    currentUser,
+    isCloudAuthEnabled,
+    openCloudProject,
+    refreshCloudProjects,
+  ]);
+
+  const deleteCloudProjectById = useCallback(
+    async (projectId: string): Promise<boolean> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser) return false;
+      setCloudProjectsError(null);
+      try {
+        await deleteCloudProject(accessToken, projectId);
+        setCloudProjects((prev) => prev.filter((p) => p.id !== projectId));
+        if (analysis?.analysis_id === projectId) {
+          resetActiveWorkspaceState();
+        }
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setCloudProjectsError(err.message);
+        } else {
+          setCloudProjectsError(
+            "Unable to delete the project from cloud storage right now."
+          );
+        }
+        return false;
+      }
+    },
+    [
+      accessToken,
+      analysis?.analysis_id,
+      currentUser,
+      isCloudAuthEnabled,
+      resetActiveWorkspaceState,
+    ]
+  );
+
+  const createExampleProjectInCloud =
+    useCallback(async (): Promise<CloudProjectRecord | null> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser) return null;
+      setIsCreatingExample(true);
+      setCloudProjectsError(null);
+      try {
+        const record = await createCloudExampleProject(accessToken);
+        applyCloudRecord(record);
+        await refreshCloudProjects();
+        return record;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setCloudProjectsError(err.message);
+        } else {
+          setCloudProjectsError(
+            "Unable to create the example project right now."
+          );
+        }
+        return null;
+      } finally {
+        setIsCreatingExample(false);
+      }
+    }, [
+      accessToken,
+      applyCloudRecord,
+      currentUser,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+    ]);
+
+  const migrateSelectedLocalProjects = useCallback(
+    async (projectIds: string[]): Promise<ProjectMigrationResponse | null> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser) return null;
+      const candidates = loadAllLocalProjectsForMigration();
+      const chosen = candidates.filter((item) =>
+        projectIds.includes(item.analysis.analysis_id)
+      );
+      if (chosen.length === 0) return null;
+
+      setIsMigratingLocal(true);
+      setCloudProjectsError(null);
+      try {
+        const response = await migrateLocalProjectsToCloud(accessToken, chosen);
+        setMigrationResult(response);
+        await refreshCloudProjects();
+        return response;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setCloudProjectsError(err.message);
+        } else {
+          setCloudProjectsError(
+            "Could not migrate local projects right now. Your browser-local copies remain untouched."
+          );
+        }
+        return null;
+      } finally {
+        setIsMigratingLocal(false);
+      }
+    },
+    [accessToken, currentUser, isCloudAuthEnabled, refreshCloudProjects]
+  );
+
+  const startNewProjectWorkspace = useCallback(() => {
+    resetActiveWorkspaceState();
+  }, [resetActiveWorkspaceState]);
+
+  const dismissMigrationPrompt = useCallback(() => {
+    setMigrationDismissed(true);
+  }, []);
+
+  const importBackupProject = useCallback(
+    async (
+      normalizedState: PersistedProjectState
+    ): Promise<{ ok: boolean; error: string | null; projectId: string | null }> => {
+      const stamped: PersistedProjectState = {
+        ...normalizedState,
+        archived: false,
+        archivedAt: null,
+        lastOpenedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (isCloudAuthEnabled && currentUser && accessToken) {
+        if (connectionState !== "ready") {
+          return {
+            ok: false,
+            error:
+              "Backend API is not ready yet. Wait for connection before importing to cloud storage.",
+            projectId: null,
+          };
+        }
+        try {
+          const created = await createCloudProject(accessToken, {
+            project_name:
+              stamped.projectTitle?.trim() ||
+              stamped.analysis.project_type ||
+              "Imported BriefReady Project",
+            expected_version: null,
+            state: stamped,
+          });
+          applyCloudRecord(created);
+          await refreshCloudProjects();
+          return { ok: true, error: null, projectId: created.id };
+        } catch (err) {
+          const message =
+            err instanceof ApiError
+              ? err.message
+              : "Could not import backup project into cloud storage.";
+          return { ok: false, error: message, projectId: null };
+        }
+      }
+
+      savePersistedProject(stamped);
+      setProjectIndex(loadProjectIndex());
+      hydrateFromPersistedState(stamped);
+      setActiveProjectId(stamped.analysis.analysis_id);
+      return { ok: true, error: null, projectId: stamped.analysis.analysis_id };
+    },
+    [
+      accessToken,
+      applyCloudRecord,
+      connectionState,
+      currentUser,
+      hydrateFromPersistedState,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+    ]
+  );
+
+  const toggleProjectArchiveById = useCallback(
+    async (projectId: string, archived: boolean): Promise<boolean> => {
+      if (isCloudAuthEnabled && currentUser && accessToken) {
+        setCloudProjectsError(null);
+        try {
+          const existing = await getCloudProject(accessToken, projectId);
+          const nextState: PersistedProjectState = {
+            ...existing.state,
+            archived,
+            archivedAt: archived ? new Date().toISOString() : null,
+            updatedAt: new Date().toISOString(),
+          };
+          const updated = await updateCloudProject(accessToken, projectId, {
+            project_name: existing.project_name,
+            expected_version: existing.version,
+            state: nextState,
+          });
+          if (analysis?.analysis_id === projectId) {
+            setProjectArchived(archived);
+            setProjectArchivedAt(nextState.archivedAt ?? null);
+            activeCloudVersionRef.current = updated.version;
+            setActiveCloudVersion(updated.version);
+          }
+          await refreshCloudProjects();
+          return true;
+        } catch (err) {
+          setCloudProjectsError(
+            err instanceof ApiError
+              ? err.message
+              : "Unable to update archive status right now."
+          );
+          return false;
+        }
+      }
+
+      const updatedLocal = setLocalProjectArchived(projectId, archived);
+      setProjectIndex(loadProjectIndex());
+      if (updatedLocal && analysis?.analysis_id === projectId) {
+        setProjectArchived(archived);
+        setProjectArchivedAt(updatedLocal.archivedAt ?? null);
+      }
+      return Boolean(updatedLocal);
+    },
+    [
+      accessToken,
+      analysis?.analysis_id,
+      currentUser,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+    ]
+  );
+
+  const deleteLocalProjectById = useCallback(
+    (projectId: string) => {
+      deleteLocalProject(projectId);
+      setProjectIndex(loadProjectIndex());
+      if (analysis?.analysis_id === projectId) {
+        resetActiveWorkspaceState();
+      }
+    },
+    [analysis?.analysis_id, resetActiveWorkspaceState]
   );
 
   const value = useMemo<AnalysisContextValue>(
@@ -1116,6 +1981,40 @@ export function AnalysisProvider({
       setFocusedRequirementId,
       focusRequirementInDashboard,
       createDecisionFromRisk,
+      isCloudAuthEnabled,
+      cloudProjects,
+      cloudProjectsLoading,
+      cloudProjectsError,
+      activeCloudVersion,
+      cloudSyncStatus,
+      cloudSyncError,
+      cloudConflictProject,
+      localMigrationCandidates,
+      migrationResult,
+      isMigratingLocal,
+      isCreatingExample,
+      migrationDismissed,
+      refreshCloudProjects,
+      openCloudProject,
+      saveCurrentProjectToCloud,
+      reloadCloudConflictProject,
+      deleteCloudProjectById,
+      createExampleProjectInCloud,
+      migrateSelectedLocalProjects,
+      startNewProjectWorkspace,
+      dismissMigrationPrompt,
+      projectTitle,
+      updateProjectTitle,
+      projectArchived,
+      projectLastOpenedAt,
+      buildActiveProjectStateSnapshot,
+      importBackupProject,
+      toggleProjectArchiveById,
+      deleteLocalProjectById,
+      onboardingOpen,
+      setOnboardingOpen,
+      onboardingDismissed,
+      dismissOnboarding,
     }),
     [
       originalRequest,
@@ -1169,6 +2068,39 @@ export function AnalysisProvider({
       focusedRequirementId,
       focusRequirementInDashboard,
       createDecisionFromRisk,
+      isCloudAuthEnabled,
+      cloudProjects,
+      cloudProjectsLoading,
+      cloudProjectsError,
+      activeCloudVersion,
+      cloudSyncStatus,
+      cloudSyncError,
+      cloudConflictProject,
+      localMigrationCandidates,
+      migrationResult,
+      isMigratingLocal,
+      isCreatingExample,
+      migrationDismissed,
+      refreshCloudProjects,
+      openCloudProject,
+      saveCurrentProjectToCloud,
+      reloadCloudConflictProject,
+      deleteCloudProjectById,
+      createExampleProjectInCloud,
+      migrateSelectedLocalProjects,
+      startNewProjectWorkspace,
+      dismissMigrationPrompt,
+      projectTitle,
+      updateProjectTitle,
+      projectArchived,
+      projectLastOpenedAt,
+      buildActiveProjectStateSnapshot,
+      importBackupProject,
+      toggleProjectArchiveById,
+      deleteLocalProjectById,
+      onboardingOpen,
+      onboardingDismissed,
+      dismissOnboarding,
     ]
   );
 

@@ -21,7 +21,7 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     // 2. Request Workspace -> Load Sample 3 (Contradictions) & run Sample Demo
     await page.getByRole("link", { name: /Start a Project/i }).first().click();
     await expect(page).toHaveURL(/\/workspace/);
-    await expect(page.getByText(/Gemini Key Unset|Gemini Ready/i)).toBeVisible();
+    await expect(page.getByText(/AI Unconfigured|Gemini Ready/i)).toBeVisible();
 
     await page.getByText(/3\. Request with Potential Contradictions/i).click();
     await page
@@ -55,8 +55,8 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
       page.getByText(/Potential contradiction — needs review/i).first()
     ).toBeVisible();
 
-    // 7. Clarification Workspace
-    await page.getByRole("link", { name: /Clarification Questions/i }).click();
+    // 7. Clarification Workspace (via sidebar or Next: Clarifications footer)
+    await page.getByRole("link", { name: /Next: Clarifications/i }).click();
     await expect(page).toHaveURL(/\/clarifications/);
     const clientRespBoxes = page.getByLabel(/Client Response/i);
     await clientRespBoxes.first().fill("Include all 7 pages in Phase 1.");
@@ -66,8 +66,11 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
       .click();
     await expect(page.getByText("Recorded in brief")).toBeVisible();
 
-    // 8. Editable Project Brief & Checklist
-    await page.getByRole("link", { name: /Review Project Brief/i }).click();
+    // 8. Editable Project Brief & Checklist (via primary sidebar stage link)
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: /Project Brief/i })
+      .click();
     await expect(page).toHaveURL(/\/brief/);
     const objectivesBox = page.getByLabel("2. Project Objectives");
     await objectivesBox.fill("Line 1\nLine 2");
@@ -405,5 +408,274 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     });
     await expect(page.getByText("You're connected!")).toBeVisible();
     expect(postRequests).toEqual([]);
+  });
+
+  test("renders auth screens and local project hub cleanly on desktop and mobile", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/login");
+    await expect(
+      page.getByRole("heading", { name: "Sign in to BriefReady" })
+    ).toBeVisible();
+    // Auth screens must NOT show the 5-stage workspace sidebar or internal stages
+    await expect(page.getByRole("navigation", { name: "Primary" })).toHaveCount(0);
+    // Demo card stays hidden when NEXT_PUBLIC_DEMO_EMAIL/PASSWORD are unset
+    await expect(page.getByTestId("demo-account-card")).toHaveCount(0);
+
+    await page.goto("/signup");
+    await expect(
+      page.getByRole("heading", { name: "Create your BriefReady account" })
+    ).toBeVisible();
+
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.goto("/projects");
+    await expect(
+      page.getByRole("heading", { name: "Saved Projects", exact: true })
+    ).toBeVisible();
+    await expect(page.getByTestId("capability-status-panel")).toBeVisible();
+
+    // Open and step through the optional beginner walkthrough Guide
+    await page.getByRole("button", { name: /Guide/i }).click();
+    await expect(page.getByTestId("onboarding-guide-modal")).toBeVisible();
+    await page
+      .getByTestId("onboarding-guide-modal")
+      .getByRole("button", { name: "Next", exact: true })
+      .click();
+    await expect(page.getByText(/Start or Reopen a Project/i)).toBeVisible();
+    await page.getByRole("button", { name: "Skip Guide" }).click();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/workspace");
+    // Sidebar desktop + Mobile stage selector exist and remain responsive without overflow
+    await expect(page.getByRole("navigation", { name: "Mobile Navigation" })).toBeVisible();
+    const hasOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth
+    );
+    expect(hasOverflow).toBe(false);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("imports portable .briefready.json backup in Project Library, navigates 5-stage sidebar, and archives cleanly without calling Gemini", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const geminiAnalyzeCalls: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("request", (req) => {
+      if (req.url().includes("/api/analyze") && req.method() === "POST") {
+        geminiAnalyzeCalls.push(req.url());
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/projects");
+
+    await page.getByRole("button", { name: /Project Tools/i }).click();
+    await page
+      .getByRole("menuitem", { name: /Import Project Backup/i })
+      .click();
+    await expect(page.getByTestId("backup-import-modal")).toBeVisible();
+
+    const backupPayload = {
+      format: "briefready-project-backup",
+      schema_version: 1,
+      exported_at: "2026-04-06T12:00:00Z",
+      project_meta: {
+        original_project_id: "anl_e2e_backup_src",
+        project_name: "Imported Clinic Scoping Backup",
+        project_type: "Web Application",
+        cloud_version: 1,
+        is_example: false,
+        archived: false,
+        archived_at: null,
+        last_opened_at: null,
+      },
+      state: {
+        version: 1,
+        projectTitle: "Imported Clinic Scoping Backup",
+        archived: false,
+        archivedAt: null,
+        lastOpenedAt: null,
+        analysis: {
+          analysis_id: "anl_e2e_backup_src",
+          mode: "sample_demo",
+          model_used: "sample-demo-deterministic",
+          project_type: "Web Application",
+          project_summary: "Imported test scoping brief.",
+          original_request: "Build a booking portal with Stripe deposit payments.",
+          counts: {
+            confirmed_requirements: 1,
+            unclear_requirements: 0,
+            missing_decisions: 1,
+            potential_contradictions: 0,
+          },
+          requirements: [
+            {
+              id: "REQ-001",
+              title: "Stripe deposit payments",
+              description: "Support Stripe booking deposits.",
+              category: "functional",
+              status: "CONFIRMED",
+              proposed_status: "CONFIRMED",
+              evidence_quote: "Stripe deposit payments",
+              evidence_matches: [
+                { start: 29, end: 52, matched_text: "Stripe deposit payments" },
+              ],
+              evidence_verified: true,
+              verification_note: null,
+              explanation: "Verbatim in request.",
+              priority: "HIGH",
+              manually_reviewed: false,
+            },
+          ],
+          missing_decisions: [],
+          vague_terms: [],
+          contradictions: [],
+          dependencies: [],
+          clarification_questions: [],
+          deliverables_checklist: [
+            {
+              id: "DEL-001",
+              title: "Stripe booking deposit flow",
+              confirmed: true,
+              status_label: "Confirmed",
+              source_requirement_id: "REQ-001",
+              completed: false,
+            },
+          ],
+          generated_brief: {
+            project_overview: "Clinic booking portal imported from backup.",
+            project_objectives: ["Accept booking deposits"],
+            confirmed_requirements: ["REQ-001: Stripe deposit payments"],
+            confirmed_deliverables: ["Stripe booking deposit flow"],
+            functional_features: ["Stripe deposit payments"],
+            constraints_and_deadlines: [],
+            responsibilities: [],
+            outstanding_decisions: ["Confirm cancellation window"],
+            draft_acceptance_criteria_suggestions: [],
+            optional_ai_suggestions: [],
+            traceability_notes: [],
+          },
+          analysis_warnings: [],
+          disclosure: "Sample fixture",
+        },
+        clarificationResponses: {},
+        decisionLedger: [
+          {
+            id: "DEC-001",
+            projectId: "anl_e2e_backup_src",
+            title: "Cancellation notice period",
+            category: "Payments",
+            impact: "HIGH",
+            status: "Unresolved",
+            whyItMatters: "Refund window impacts checkout wording.",
+            evidenceQuote: "Stripe deposit payments",
+            evidenceVerified: true,
+            linkedRequirementIds: ["REQ-001"],
+            linkedQuestionId: null,
+            linkedMissingDecisionId: null,
+            linkedContradictionId: null,
+            clarificationQuestion: "What cancellation policy applies?",
+            clientResponse: "",
+            decisionSummary: "",
+            owner: "",
+            notes: "",
+            aiSuggestedOptions: ["24 hours"],
+            createdAt: "2026-04-06T12:00:00Z",
+            updatedAt: "2026-04-06T12:00:00Z",
+            confirmedAt: null,
+            history: [],
+          },
+        ],
+        editableBrief: {
+          project_overview: "Clinic booking portal imported from backup.",
+          project_objectives: ["Accept booking deposits"],
+          confirmed_requirements: ["REQ-001: Stripe deposit payments"],
+          confirmed_deliverables: ["Stripe booking deposit flow"],
+          functional_features: ["Stripe deposit payments"],
+          constraints_and_deadlines: [],
+          responsibilities: [],
+          outstanding_decisions: ["Confirm cancellation window"],
+          draft_acceptance_criteria_suggestions: [],
+          optional_ai_suggestions: [],
+          traceability_notes: [],
+        },
+        checklist: [
+          {
+            id: "DEL-001",
+            title: "Stripe booking deposit flow",
+            confirmed: true,
+            status_label: "Confirmed",
+            source_requirement_id: "REQ-001",
+            completed: false,
+          },
+        ],
+        editedBriefFields: {},
+        removedChecklistIds: [],
+        briefMergeConflicts: [],
+        updatedAt: "2026-04-06T12:00:00Z",
+      },
+      computed_readiness: {
+        overall_score: 50,
+        raw_score: 50,
+        classification: "Needs Clarification",
+        insufficiently_assessed: false,
+        blocker_cap_applied: true,
+        blocker_reasons: [],
+        open_high_risks: 1,
+        open_medium_risks: 0,
+        open_low_risks: 0,
+        unresolved_decisions_count: 1,
+        confirmed_decisions_count: 0,
+        dimensions: [],
+        risks: [],
+      },
+    };
+
+    const fileInput = page.getByTestId("backup-file-input");
+    await fileInput.setInputFiles({
+      name: "clinic-backup.briefready.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(backupPayload), "utf-8"),
+    });
+
+    await expect(page.getByTestId("backup-import-preview")).toBeVisible();
+    await expect(page.getByText("Imported Clinic Scoping Backup")).toBeVisible();
+    await page.getByRole("button", { name: "Import as New Project" }).click();
+
+    await expect(page).toHaveURL(/\/dashboard/);
+    // Navigate naturally across sidebar & stage footers without calling Gemini
+    const primaryNav = page.getByRole("navigation", { name: "Primary" });
+    await expect(primaryNav).toBeVisible();
+    await primaryNav.getByRole("link", { name: /Decision Ledger/i }).click();
+    await expect(page).toHaveURL(/\/decisions/);
+    await page.getByRole("link", { name: /Next: Risk & Readiness/i }).click();
+    await expect(page).toHaveURL(/\/readiness/);
+    await page.getByRole("link", { name: /Next: Project Brief/i }).click();
+    await expect(page).toHaveURL(/\/brief/);
+
+    await page.getByRole("button", { name: /Report & Backup/i }).click();
+    await expect(
+      page.getByRole("menuitem", { name: /Download Project Backup/i })
+    ).toBeVisible();
+
+    expect(geminiAnalyzeCalls).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
 });

@@ -334,9 +334,13 @@ export interface BriefMergeConflict {
 
 export interface PersistedProjectSummary {
   projectId: string;
+  projectName?: string;
   projectType: string;
   snippet: string;
   updatedAt: string;
+  lastOpenedAt?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
   readinessScore: number;
   readinessClassification: ReadinessClassification;
   unresolvedDecisions: number;
@@ -362,3 +366,90 @@ export interface BriefRebuildResponsePayload {
   generated_brief: GeneratedBrief;
   deliverables_checklist: DeliverableChecklistItem[];
 }
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  display_name: string;
+  created_at: string | null;
+}
+
+export interface PersistedProjectState {
+  version: 1;
+  projectTitle?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
+  lastOpenedAt?: string | null;
+  analysis: AnalysisResponse;
+  clarificationResponses: Record<string, ClarificationResponseState>;
+  decisionLedger: DecisionLedgerEntry[];
+  editableBrief: GeneratedBrief | null;
+  checklist: DeliverableChecklistItem[];
+  editedBriefFields?: EditableBriefFieldsMap;
+  removedChecklistIds?: string[];
+  briefMergeConflicts?: BriefMergeConflict[];
+  updatedAt: string;
+}
+
+export interface CloudProjectSummary {
+  id: string;
+  owner_id: string;
+  project_name: string;
+  project_type: string;
+  snippet: string;
+  schema_version: number;
+  version: number;
+  readiness_score: number;
+  readiness_classification: ReadinessClassification;
+  unresolved_decisions: number;
+  total_decisions: number;
+  is_example: boolean;
+  archived?: boolean;
+  archived_at?: string | null;
+  last_opened_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudProjectRecord extends CloudProjectSummary {
+  state: PersistedProjectState;
+}
+
+export interface ProjectCreateOrUpdatePayload {
+  project_name?: string | null;
+  schema_version?: number;
+  expected_version?: number | null;
+  is_example?: boolean;
+  state: PersistedProjectState;
+}
+
+export interface ProjectMigrationItemResult {
+  project_id: string;
+  original_project_id: string;
+  status: "migrated" | "skipped_duplicate" | "conflict" | "error";
+  detail: string;
+  project: CloudProjectRecord | null;
+}
+
+export interface ProjectMigrationResponse {
+  results: ProjectMigrationItemResult[];
+  migrated_count: number;
+  skipped_count: number;
+  conflict_count: number;
+  error_count: number;
+}
+
+export type CloudSyncStatus =
+  | "idle"
+  | "saving"
+  | "saved"
+  | "pending"
+  | "offline"
+  | "error"
+  | "conflict";
