@@ -13,7 +13,7 @@ flowchart TB
         AUTH["AuthContext & Route Gate\nSupabase SSR Session · ProtectedRouteGate"]
         CTX["AnalysisContext\nCloud Sync · Archive · Merge · Draft Recovery"]
         WAKE["useBackendWakeup Hook\n3s poll · 8s req timeout · 90s cap"]
-        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · briefMerge.ts\nprojectBackup.ts · documentImport.ts · exportBrief.ts"]
+        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · traceability.ts\nbriefMerge.ts · projectBackup.ts · documentImport.ts"]
         LS[("Browser localStorage\nLocal Migration Candidates & Per-User Failed-Save Draft")]
     end
 
@@ -93,3 +93,9 @@ flowchart TB
   - Merges deliverables checklists using stable content/requirement-backed deletion keys (`req:<id>`, `custom:<id>`, `stem:<prefix>`, `title:<normalized>`) instead of positional `DEL-001` IDs, while safely migrating legacy deletions and isolating `DEL-CUSTOM-*` user items.
 - **`persistence.ts`**: Handles browser-local offline sessions (`MAX_STORED_PROJECTS = 12`), read-only discovery of legacy local projects for non-destructive cloud import (`loadAllLocalProjectsForMigration`), and per-user failed-save draft recovery (`briefready:v1:pending_cloud_draft:<userId>`).
 - **`auth.py` & `project_store.py`**: Enforce dual-layer isolation when Supabase is configured—FastAPI verifies the caller's Supabase JWT locally against JWKS (`ES256`/`RS256`, `iss`, `aud="authenticated"`, `exp`), checks owner match in Python, and forwards the caller's verified JWT over HTTPS PostgREST to PostgreSQL where `FORCE ROW LEVEL SECURITY` (`(select auth.uid()) = owner_id`) isolates rows at the database layer as well. See [Supabase Setup Guide](supabase-setup.md).
+
+### 4. Requirement Traceability & Scope Change Impact Analysis (`traceability.ts`, Stage 4 Assess)
+- **`traceability.ts`**: Deterministically links requirements (`REQ-*`), source quotations, clarification questions, open gaps (`MIS-*`), Decision Ledger entries (`DEC-*`), explicit dependency edges (`DEP-*`), contradictions (`CON-*`), scope risks (`RSK-*`), and deliverable checklist items (`DEL-*`) with **zero Gemini calls**.
+- Distinguishes **`explicit`** ID references, **`user_approved`** links (`traceabilityLinks`), and non-binding **`unapproved_suggestion`** candidates while exposing unlinked items and dangling references.
+- **Scope Change Simulator**: Runs cycle-safe BFS traversal across approved explicit/user links to compute downstream ripple sequences, affected deliverables, deterministic affected-deliverable baseline workload aggregation (using optional user-entered `estimated_hours` on deliverables — never claiming incremental change rework hours or confusing unestimated items with `0` hours), projected Readiness impact via `readiness.ts`, and mandatory confirmation before persisting append-only application history `ScopeChangeRecord` entries (`scopeChangeHistory`, with no edit or delete actions exposed in the UI).
+- **Confirmed Decision Preservation & Re-approval Separation**: If an applied scope change touches an already `Confirmed` decision, its original `status` and verbatim `clientResponse` remain intact and are flagged `needsReapproval: true` with an audit history event. An internal team review acknowledgement (`internalReviewAcknowledged: true`) does not satisfy `needsReapproval`; only an explicitly recorded non-empty client re-confirmation clears `needsReapproval` while archiving the original response in chronological decision history.

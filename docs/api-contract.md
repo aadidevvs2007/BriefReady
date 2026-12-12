@@ -107,6 +107,15 @@ Saves updated state using optimistic concurrency (`expected_version`). If `expec
 ### `DELETE /api/projects/{project_id}`
 Deletes an owned cloud project (`{"deleted": true, "id": project_id}`).
 
+### Extended Project State JSONB Fields (Backward-Compatible)
+`PersistedProjectStatePayload` (`state` in cloud CRUD, `localStorage`, and `.briefready.json` backups) optionally carries:
+- `checklist[].estimated_hours`: `float | null` (`0–10000`) explicit user-entered baseline effort estimate per deliverable (absent/`null` means unestimated, distinct from numeric `0`).
+- `traceabilityLinks`: array of `UserTraceabilityLink` (`id`, `requirementId`, `targetType`, `targetId`, `relationship`, `rationale`, `approvedByUser: true`, `createdAt`).
+- `scopeChangeHistory`: append-only application history array of `ScopeChangeRecord` storing previous/proposed requirement snapshots, affected entity IDs, affected deliverable baseline workload snapshot (`0–10000`), readiness delta (`0–100`), re-approval decision flags, and timestamps.
+- `decisionLedger[].needsReapproval`, `reapprovalReason`, `internalReviewAcknowledged`, `internalReviewAcknowledgedAt`: flags on previously `Confirmed` decisions touched by an applied scope change without mutating `status` or `clientResponse`; internal acknowledgement leaves `needsReapproval: true` until explicit client re-confirmation is recorded.
+
+Existing saved projects without these optional fields continue loading cleanly without requiring a SQL schema migration.
+
 ---
 
 ## Frontend Rate-Limit & Error Structure

@@ -455,3 +455,139 @@ def test_migration_sql_configures_explicit_privileges_and_force_rls() -> None:
         not line.strip().startswith("grant ") or "to authenticated" in line
         for line in lower.splitlines()
     )
+
+
+def test_cloud_persistence_preserves_traceability_scope_changes_and_effort_estimates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    priv_key, jwks_doc = _make_es256_keypair()
+    monkeypatch.setattr(SupabaseJWTVerifier, "_fetch_jwks", lambda self, force_refresh=False: jwks_doc)
+
+    store = InMemoryProjectStore()
+    settings = _cloud_settings()
+    client = _make_cloud_client(settings, jwks_doc, store=store)
+    token = _sign_es256_token(priv_key, sub="11111111-1111-4111-8111-111111111111")
+
+    state = _sample_state_payload(project_id="proj-trace-cloud")
+    state["checklist"] = [
+        {
+            "id": "DEL-001",
+            "title": "Booking checkout",
+            "confirmed": True,
+            "status_label": "Confirmed",
+            "source_requirement_id": "REQ-001",
+            "completed": False,
+            "estimated_hours": 14.5,
+        }
+    ]
+    state["traceabilityLinks"] = [
+        {
+            "id": "TRL-1",
+            "requirementId": "REQ-001",
+            "targetType": "deliverable",
+            "targetId": "DEL-001",
+            "relationship": "user_linked",
+            "rationale": "Explicit link test",
+            "approvedByUser": True,
+            "createdAt": "2026-04-05T10:00:00Z",
+        }
+    ]
+    state["scopeChangeHistory"] = [
+        {
+            "id": "CHG-001",
+            "requirementId": "REQ-001",
+            "previousTitle": "Old Booking",
+            "previousDescription": "Old description",
+            "previousStatus": "CONFIRMED",
+            "proposedTitle": "Multi-currency Booking",
+            "proposedDescription": "New description",
+            "proposedStatus": "UNCLEAR",
+            "changeSummary": "Added currency",
+            "affectedRequirementIds": [],
+            "affectedDecisionIds": ["DEC-001"],
+            "affectedClarificationIds": [],
+            "affectedRiskIds": [],
+            "affectedDeliverableIds": ["DEL-001"],
+            "reapprovalDecisionIds": [],
+            "ripplePaths": ["REQ-001 -> DEL-001"],
+            "effortImpact": {
+                "status": "quantified",
+                "affectedDeliverablesCount": 1,
+                "estimatedDeliverablesCount": 1,
+                "unestimatedDeliverablesCount": 0,
+                "totalEstimatedHours": 14.5,
+                "note": "14.5 est. hrs",
+            },
+            "readinessScoreBefore": 72,
+            "readinessScoreAfter": 55,
+            "createdAt": "2026-04-05T10:05:00Z",
+            "appliedAt": "2026-04-05T10:05:00Z",
+            "status": "applied",
+        }
+    ]
+
+    create_res = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"project_name": "Trace Cloud Project", "expected_version": None, "state": state},
+    )
+    assert create_res.status_code == 201
+    saved = create_res.json()
+    assert saved["state"]["checklist"][0]["estimated_hours"] == 14.5
+    assert saved["state"]["traceabilityLinks"][0]["id"] == "TRL-1"
+    assert saved["state"]["scopeChangeHistory"][0]["id"] == "CHG-001"
+
+    get_res = client.get("/api/projects/proj-trace-cloud", headers={"Authorization": f"Bearer {token}"})
+    assert get_res.status_code == 200
+    assert get_res.json()["state"]["scopeChangeHistory"][0]["effortImpact"]["totalEstimatedHours"] == 14.5
+
+    # Reject out-of-range effort hours or unapproved traceability links cleanly at Pydantic validation layer
+    bad_hours_state = _sample_state_payload(project_id="proj-bad-hours")
+    bad_hours_state["checklist"] = [
+        {
+            "id": "DEL-001",
+            "title": "Bad Effort",
+            "confirmed": True,
+            "status_label": "Confirmed",
+            "source_requirement_id": "REQ-001",
+            "completed": False,
+            "estimated_hours": -5.0,
+        }
+    ]
+    bad_hours_res = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"project_name": "Bad Hours", "expected_version": None, "state": bad_hours_state},
+    )
+    assert bad_hours_res.status_code == 422
+
+    bad_link_state = _sample_state_payload(project_id="proj-bad-link")
+    bad_link_state["traceabilityLinks"] = [
+        {
+            "id": "TRL-BAD",
+            "requirementId": "REQ-001",
+            "targetType": "deliverable",
+            "targetId": "DEL-001",
+            "relationship": "user_linked",
+            "rationale": "Unapproved link must fail",
+            "approvedByUser": False,
+            "createdAt": "2026-04-05T10:00:00Z",
+        }
+    ]
+    bad_link_res = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"project_name": "Bad Link", "expected_version": None, "state": bad_link_state},
+    )
+    assert bad_link_res.status_code == 422
+
+    # Legacy payloads without traceabilityLinks / scopeChangeHistory continue creating cleanly
+    legacy_state = _sample_state_payload(project_id="proj-legacy-compat")
+    legacy_res = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"project_name": "Legacy Project", "expected_version": None, "state": legacy_state},
+    )
+    assert legacy_res.status_code == 201
+    assert legacy_res.json()["state"]["traceabilityLinks"] == []
+    assert legacy_res.json()["state"]["scopeChangeHistory"] == []

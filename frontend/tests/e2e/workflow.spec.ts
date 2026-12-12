@@ -678,4 +678,119 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("walks through requirement traceability, scope change simulation, cancel/apply, reload persistence, and responsive layouts with zero Gemini calls", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const liveGeminiCalls: string[] = [];
+    const postDemoInteractionAnalyzeCalls: string[] = [];
+    let trackingAfterDashboard = false;
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/api/analyze")) {
+        liveGeminiCalls.push(req.url());
+      }
+      if (
+        trackingAfterDashboard &&
+        req.method() === "POST" &&
+        req.url().includes("/api/analyze")
+      ) {
+        postDemoInteractionAnalyzeCalls.push(req.url());
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace");
+    await page.getByText(/1\. Vague E-Commerce Request/i).click();
+    await page
+      .getByRole("button", { name: /Run Illustrative Sample Demo/i })
+      .click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    trackingAfterDashboard = true;
+
+    // Enter an optional estimated effort value in Stage 5 Deliverables Checklist
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: /Project Brief/i })
+      .click();
+    await expect(page).toHaveURL(/\/brief/);
+    const firstEffortInput = page
+      .getByLabel(/Estimated hours for/i)
+      .first();
+    if ((await firstEffortInput.count()) > 0) {
+      await firstEffortInput.fill("10");
+    }
+
+    // Open Stage 4 Assess: Traceability & Scope Change Impact
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: /Risk & Readiness/i })
+      .click();
+    await expect(page).toHaveURL(/\/readiness/);
+    await expect(page.getByTestId("traceability-impact-panel")).toBeVisible();
+    await expect(page.getByTestId("traceability-graph-view")).toBeVisible();
+
+    // Simulate Scope Change -> Preview -> Cancel preserves original project
+    await page.getByRole("tab", { name: "Simulate Change" }).click();
+    await page
+      .getByLabel("Proposed Requirement Title")
+      .fill("Multi-Region E-Commerce Platform");
+    await page
+      .getByLabel("Scope Change Summary / Reason")
+      .fill("Expanded to multi-region tax rules");
+    await page.getByTestId("simulate-scope-change-btn").click();
+    await expect(page.getByTestId("scope-impact-preview")).toBeVisible();
+    await page.getByRole("button", { name: "Cancel Proposal" }).click();
+    await expect(page.getByTestId("scope-impact-preview")).toHaveCount(0);
+
+    // Re-preview and explicitly Confirm & Apply
+    await page
+      .getByLabel("Proposed Requirement Title")
+      .fill("Multi-Region E-Commerce Platform");
+    await page
+      .getByLabel("Scope Change Summary / Reason")
+      .fill("Expanded to multi-region tax rules");
+    await page.getByTestId("simulate-scope-change-btn").click();
+    await page
+      .getByLabel(/I confirm applying this scope change/i)
+      .check();
+    await page.getByTestId("confirm-apply-scope-change-btn").click();
+
+    await expect(page.getByTestId("scope-change-applied-notice")).toBeVisible();
+    await expect(page.getByTestId("scope-change-history-list")).toContainText(
+      "Expanded to multi-region tax rules"
+    );
+
+    // Reload browser and confirm persisted Change History
+    await page.reload();
+    await page.getByRole("tab", { name: /Change History \(1\)/i }).click();
+    await expect(page.getByTestId("scope-change-history-list")).toContainText(
+      "Multi-Region E-Commerce Platform"
+    );
+
+    // Check Tablet (768x1024) and Mobile (390x844) without horizontal overflow
+    for (const vp of [
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(150);
+      const hasOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
+    expect(liveGeminiCalls).toEqual([]);
+    expect(postDemoInteractionAnalyzeCalls).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

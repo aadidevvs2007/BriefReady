@@ -37,6 +37,11 @@ import {
 } from "@/lib/decisionLedger";
 import { computeReadinessAssessment } from "@/lib/readiness";
 import {
+  buildProjectTraceabilityGraph,
+  createScopeChangeRecord,
+  normalizeEstimatedHours,
+} from "@/lib/traceability";
+import {
   buildLocalFallbackRebuiltBrief,
   getChecklistDeletionKey,
   mergeBriefPreservingEdits,
@@ -75,11 +80,15 @@ import type {
   PersistedProjectState,
   PersistedProjectSummary,
   ProjectMigrationResponse,
+  ProjectTraceabilityGraph,
   ReadinessAssessment,
   Requirement,
   RiskSeverity,
   SampleRequestPreset,
+  ScopeChangeImpactPreview,
+  ScopeChangeRecord,
   ScopeRiskItem,
+  UserTraceabilityLink,
 } from "@/types/analysis";
 
 export interface ActiveEvidenceSelection {
@@ -135,10 +144,30 @@ interface AnalysisContextValue {
   ) => void;
   checklist: DeliverableChecklistItem[];
   toggleChecklistItem: (itemId: string) => void;
+  updateChecklistEffort: (itemId: string, estimatedHours: number | null) => void;
   addChecklistItem: (title: string) => void;
   removeChecklistItem: (itemId: string) => void;
   decisionLedger: DecisionLedgerEntry[];
   readinessAssessment: ReadinessAssessment | null;
+  traceabilityLinks: UserTraceabilityLink[];
+  traceabilityGraph: ProjectTraceabilityGraph | null;
+  scopeChangeHistory: ScopeChangeRecord[];
+  addUserTraceabilityLink: (params: {
+    requirementId: string;
+    targetType: UserTraceabilityLink["targetType"];
+    targetId: string;
+    relationship?: string;
+    rationale?: string;
+  }) => UserTraceabilityLink | null;
+  removeUserTraceabilityLink: (linkId: string) => void;
+  applyScopeChange: (
+    preview: ScopeChangeImpactPreview
+  ) => Promise<ScopeChangeRecord | null>;
+  acknowledgeDecisionReapprovalReview: (decisionId: string) => void;
+  recordDecisionClientReapproval: (
+    decisionId: string,
+    revisedClientResponse: string
+  ) => Promise<{ ok: boolean; error: string | null }>;
   selectedDecisionId: string | null;
   setSelectedDecisionId: (decisionId: string | null) => void;
   updateDecisionEntry: (
@@ -348,6 +377,12 @@ export function AnalysisProvider({
   const [briefMergeConflicts, setBriefMergeConflicts] = useState<
     BriefMergeConflict[]
   >([]);
+  const [traceabilityLinks, setTraceabilityLinks] = useState<
+    UserTraceabilityLink[]
+  >([]);
+  const [scopeChangeHistory, setScopeChangeHistory] = useState<
+    ScopeChangeRecord[]
+  >([]);
   const [focusedRequirementId, setFocusedRequirementId] = useState<
     string | null
   >(null);
@@ -442,6 +477,8 @@ export function AnalysisProvider({
     editedBriefFields,
     removedChecklistIds,
     briefMergeConflicts,
+    traceabilityLinks,
+    scopeChangeHistory,
   });
   latestSnapshotRef.current = {
     analysis,
@@ -456,6 +493,8 @@ export function AnalysisProvider({
     editedBriefFields,
     removedChecklistIds,
     briefMergeConflicts,
+    traceabilityLinks,
+    scopeChangeHistory,
   };
 
   useEffect(() => {
@@ -479,6 +518,8 @@ export function AnalysisProvider({
     setEditedBriefFields({});
     setRemovedChecklistIds([]);
     setBriefMergeConflicts([]);
+    setTraceabilityLinks([]);
+    setScopeChangeHistory([]);
     setFocusedRequirementId(null);
     setActiveEvidence(null);
     setOriginalRequest("");
@@ -531,6 +572,8 @@ export function AnalysisProvider({
       setEditedBriefFields(saved.editedBriefFields ?? {});
       setRemovedChecklistIds(saved.removedChecklistIds ?? []);
       setBriefMergeConflicts(saved.briefMergeConflicts ?? []);
+      setTraceabilityLinks(saved.traceabilityLinks ?? []);
+      setScopeChangeHistory(saved.scopeChangeHistory ?? []);
       setFocusedRequirementId(null);
       setOriginalRequest(saved.analysis.original_request);
       setOptionalProjectType(saved.analysis.project_type);
@@ -591,6 +634,8 @@ export function AnalysisProvider({
       editedBriefFields,
       removedChecklistIds,
       briefMergeConflicts,
+      traceabilityLinks,
+      scopeChangeHistory,
       updatedAt: new Date().toISOString(),
     });
     setProjectIndex(loadProjectIndex());
@@ -609,6 +654,8 @@ export function AnalysisProvider({
     editedBriefFields,
     removedChecklistIds,
     briefMergeConflicts,
+    traceabilityLinks,
+    scopeChangeHistory,
   ]);
 
   const refreshCloudProjects = useCallback(async () => {
@@ -703,6 +750,8 @@ export function AnalysisProvider({
         editedBriefFields: snap.editedBriefFields,
         removedChecklistIds: snap.removedChecklistIds,
         briefMergeConflicts: snap.briefMergeConflicts,
+        traceabilityLinks: snap.traceabilityLinks,
+        scopeChangeHistory: snap.scopeChangeHistory,
         updatedAt: new Date().toISOString(),
       };
 
@@ -877,6 +926,8 @@ export function AnalysisProvider({
     editedBriefFields,
     isCloudAuthEnabled,
     removedChecklistIds,
+    traceabilityLinks,
+    scopeChangeHistory,
     saveCurrentProjectToCloud,
   ]);
 
@@ -889,6 +940,17 @@ export function AnalysisProvider({
       brief: editableBrief ?? analysis.generated_brief,
     });
   }, [analysis, decisionLedger, checklist, editableBrief]);
+
+  const traceabilityGraph = useMemo<ProjectTraceabilityGraph | null>(() => {
+    if (!analysis) return null;
+    return buildProjectTraceabilityGraph({
+      analysis,
+      decisions: decisionLedger,
+      checklist,
+      risks: readinessAssessment?.risks ?? [],
+      traceabilityLinks,
+    });
+  }, [analysis, decisionLedger, checklist, readinessAssessment?.risks, traceabilityLinks]);
 
   const applyNewAnalysis = useCallback(
     (result: AnalysisResponse) => {
@@ -923,6 +985,8 @@ export function AnalysisProvider({
       setEditedBriefFields({});
       setRemovedChecklistIds([]);
       setBriefMergeConflicts([]);
+      setTraceabilityLinks([]);
+      setScopeChangeHistory([]);
       setFocusedRequirementId(null);
       if (!isCloudAuthEnabled) {
         setActiveProjectId(result.analysis_id);
@@ -1479,6 +1543,8 @@ export function AnalysisProvider({
         editedBriefFields: snap.editedBriefFields,
         removedChecklistIds: snap.removedChecklistIds,
         briefMergeConflicts: snap.briefMergeConflicts,
+        traceabilityLinks: snap.traceabilityLinks,
+        scopeChangeHistory: snap.scopeChangeHistory,
         updatedAt: new Date().toISOString(),
       };
     }, []);
@@ -1502,6 +1568,261 @@ export function AnalysisProvider({
       )
     );
   }, []);
+
+  const updateChecklistEffort = useCallback(
+    (itemId: string, estimatedHours: number | null) => {
+      const normalized = normalizeEstimatedHours(estimatedHours);
+      cloudDirtyRef.current = true;
+      setChecklist((prev) =>
+        prev.map((item) =>
+          item.id === itemId ? { ...item, estimated_hours: normalized } : item
+        )
+      );
+    },
+    []
+  );
+
+  const addUserTraceabilityLink = useCallback(
+    (params: {
+      requirementId: string;
+      targetType: UserTraceabilityLink["targetType"];
+      targetId: string;
+      relationship?: string;
+      rationale?: string;
+    }): UserTraceabilityLink | null => {
+      if (!analysis || !params.requirementId || !params.targetId) return null;
+      const duplicate = traceabilityLinks.some(
+        (l) =>
+          l.requirementId === params.requirementId &&
+          l.targetType === params.targetType &&
+          l.targetId === params.targetId
+      );
+      if (duplicate) return null;
+      const suffix =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID().slice(0, 8)
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const created: UserTraceabilityLink = {
+        id: `TRL-${suffix}`,
+        requirementId: params.requirementId,
+        targetType: params.targetType,
+        targetId: params.targetId,
+        relationship: params.relationship?.trim() || "user_linked",
+        rationale:
+          params.rationale?.trim() ||
+          "Approved explicit requirement trace link added by user.",
+        approvedByUser: true,
+        createdAt: new Date().toISOString(),
+      };
+      markCloudDirty();
+      setTraceabilityLinks((prev) => [...prev, created]);
+      return created;
+    },
+    [analysis, markCloudDirty, traceabilityLinks]
+  );
+
+  const removeUserTraceabilityLink = useCallback(
+    (linkId: string) => {
+      markCloudDirty();
+      setTraceabilityLinks((prev) => prev.filter((l) => l.id !== linkId));
+    },
+    [markCloudDirty]
+  );
+
+  const acknowledgeDecisionReapprovalReview = useCallback(
+    (decisionId: string) => {
+      markCloudDirty();
+      const ts = new Date().toISOString();
+      setDecisionLedger((prev) =>
+        prev.map((d) =>
+          d.id === decisionId && d.needsReapproval
+            ? {
+                ...d,
+                internalReviewAcknowledged: true,
+                internalReviewAcknowledgedAt: ts,
+                updatedAt: ts,
+                history: [
+                  ...d.history,
+                  {
+                    id: `evt_${Math.random().toString(36).slice(2, 10)}`,
+                    timestamp: ts,
+                    actor: "user",
+                    action: "Internal re-approval impact reviewed",
+                    fromStatus: d.status,
+                    toStatus: d.status,
+                    note: "Internal team acknowledged pending client re-approval impact. Client re-confirmation remains required.",
+                  },
+                ],
+              }
+            : d
+        )
+      );
+    },
+    [markCloudDirty]
+  );
+
+  const recordDecisionClientReapproval = useCallback(
+    async (
+      decisionId: string,
+      revisedClientResponse: string
+    ): Promise<{ ok: boolean; error: string | null }> => {
+      if (!analysis) {
+        return { ok: false, error: "No active project analysis." };
+      }
+      const target = decisionLedger.find((d) => d.id === decisionId);
+      if (!target) {
+        return { ok: false, error: `Decision ${decisionId} was not found.` };
+      }
+      const trimmed = revisedClientResponse.trim();
+      if (!trimmed) {
+        return {
+          ok: false,
+          error:
+            "Client re-approval requires an explicit non-empty client re-confirmation response for the revised scope.",
+        };
+      }
+
+      const ts = new Date().toISOString();
+      const priorResponse = target.clientResponse.trim();
+      const nextEntry: DecisionLedgerEntry = {
+        ...target,
+        status: "Confirmed",
+        clientResponse: trimmed,
+        decisionSummary: `Re-confirmed: ${trimmed}`,
+        needsReapproval: false,
+        reapprovalReason: null,
+        internalReviewAcknowledged: false,
+        internalReviewAcknowledgedAt: null,
+        confirmedAt: ts,
+        updatedAt: ts,
+        history: [
+          ...target.history,
+          {
+            id: `evt_${Math.random().toString(36).slice(2, 10)}`,
+            timestamp: ts,
+            actor: "client_confirmation",
+            action: "Client re-approval recorded",
+            fromStatus: target.status,
+            toStatus: "Confirmed",
+            note: priorResponse
+              ? `Recorded explicit client re-confirmation: "${trimmed}" (prior response archived: "${priorResponse}").`
+              : `Recorded explicit client re-confirmation: "${trimmed}".`,
+          },
+        ],
+      };
+
+      const nextLedger = decisionLedger.map((d) =>
+        d.id === decisionId ? nextEntry : d
+      );
+      cloudDirtyRef.current = true;
+      setDecisionLedger(nextLedger);
+
+      let nextResponses = clarificationResponses;
+      if (target.linkedQuestionId) {
+        const qid = target.linkedQuestionId;
+        const prevResp = clarificationResponses[qid] ?? {
+          developerNote: target.notes,
+          selectedSuggestion: "",
+          clientResponseDraft: trimmed,
+          confirmedByClient: false,
+          confirmedResponse: "",
+          confirmedAt: null,
+        };
+        nextResponses = {
+          ...clarificationResponses,
+          [qid]: {
+            ...prevResp,
+            clientResponseDraft: trimmed,
+            confirmedByClient: true,
+            confirmedResponse: trimmed,
+            confirmedAt: ts,
+          },
+        };
+        setClarificationResponses(nextResponses);
+      }
+
+      const updatedAnalysis: AnalysisResponse = {
+        ...analysis,
+        counts: localComputeCounts(analysis.requirements, analysis, nextLedger),
+      };
+      setAnalysis(updatedAnalysis);
+      await syncRebuiltBrief(updatedAnalysis, nextResponses, nextLedger);
+      return { ok: true, error: null };
+    },
+    [
+      analysis,
+      clarificationResponses,
+      decisionLedger,
+      markCloudDirty,
+      syncRebuiltBrief,
+    ]
+  );
+
+  const applyScopeChange = useCallback(
+    async (
+      preview: ScopeChangeImpactPreview
+    ): Promise<ScopeChangeRecord | null> => {
+      if (!analysis) return null;
+      const ts = new Date().toISOString();
+      const record = createScopeChangeRecord(preview, "applied", ts);
+
+      const updatedReqs = analysis.requirements.map((req) =>
+        req.id === preview.requirementId
+          ? {
+              ...req,
+              title: preview.proposedTitle,
+              description: preview.proposedDescription,
+              status: preview.proposedStatus,
+              manually_reviewed: true,
+            }
+          : req
+      );
+
+      const reapprovalSet = new Set(preview.confirmedDecisionsRequiringReapproval);
+      const nextLedger = decisionLedger.map((dec) => {
+        if (!reapprovalSet.has(dec.id)) return dec;
+        return {
+          ...dec,
+          needsReapproval: true,
+          reapprovalReason: `Requirement ${preview.requirementId} changed ("${preview.changeSummary}") — client confirmation response preserved, but scope change requires client re-approval.`,
+          updatedAt: ts,
+          history: [
+            ...dec.history,
+            {
+              id: `evt_${Math.random().toString(36).slice(2, 10)}`,
+              timestamp: ts,
+              actor: "system" as const,
+              action: "Flagged for re-approval (scope change)",
+              fromStatus: dec.status,
+              toStatus: dec.status,
+              note: `Upstream change ${record.id} to ${preview.requirementId} affects this confirmed decision. Original response retained; explicit re-approval needed.`,
+            },
+          ],
+        };
+      });
+
+      const updatedAnalysis: AnalysisResponse = {
+        ...analysis,
+        requirements: updatedReqs,
+        counts: localComputeCounts(updatedReqs, analysis, nextLedger),
+      };
+
+      markCloudDirty();
+      setAnalysis(updatedAnalysis);
+      setDecisionLedger(nextLedger);
+      setScopeChangeHistory((prev) => [record, ...prev]);
+
+      await syncRebuiltBrief(updatedAnalysis, clarificationResponses, nextLedger);
+      return record;
+    },
+    [
+      analysis,
+      clarificationResponses,
+      decisionLedger,
+      markCloudDirty,
+      syncRebuiltBrief,
+    ]
+  );
 
   const addChecklistItem = useCallback((title: string) => {
     const trimmed = title.trim();
@@ -1964,10 +2285,19 @@ export function AnalysisProvider({
       updateBriefField,
       checklist,
       toggleChecklistItem,
+      updateChecklistEffort,
       addChecklistItem,
       removeChecklistItem,
       decisionLedger,
       readinessAssessment,
+      traceabilityLinks,
+      traceabilityGraph,
+      scopeChangeHistory,
+      addUserTraceabilityLink,
+      removeUserTraceabilityLink,
+      applyScopeChange,
+      acknowledgeDecisionReapprovalReview,
+      recordDecisionClientReapproval,
       selectedDecisionId,
       setSelectedDecisionId,
       updateDecisionEntry,
@@ -2053,10 +2383,19 @@ export function AnalysisProvider({
       updateBriefField,
       checklist,
       toggleChecklistItem,
+      updateChecklistEffort,
       addChecklistItem,
       removeChecklistItem,
       decisionLedger,
       readinessAssessment,
+      traceabilityLinks,
+      traceabilityGraph,
+      scopeChangeHistory,
+      addUserTraceabilityLink,
+      removeUserTraceabilityLink,
+      applyScopeChange,
+      acknowledgeDecisionReapprovalReview,
+      recordDecisionClientReapproval,
       selectedDecisionId,
       updateDecisionEntry,
       addDecisionEntry,

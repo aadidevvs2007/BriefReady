@@ -283,6 +283,10 @@ export interface DecisionEntryPatch {
   decisionSummary?: string;
   owner?: string;
   notes?: string;
+  needsReapproval?: boolean;
+  reapprovalReason?: string | null;
+  internalReviewAcknowledged?: boolean;
+  internalReviewAcknowledgedAt?: string | null;
 }
 
 export function applyDecisionEntryUpdate(
@@ -297,6 +301,21 @@ export function applyDecisionEntryUpdate(
   const check = validateDecisionStatusChange(nextStatus, nextClientResponse);
   if (!check.valid) {
     return { updated: entry, error: check.error };
+  }
+
+  // Guardrail: an internal team update can never clear a pending client re-approval flag
+  // on a Confirmed decision without an explicit non-empty client_confirmation record.
+  if (
+    entry.needsReapproval &&
+    patch.needsReapproval === false &&
+    nextStatus === "Confirmed" &&
+    (actor !== "client_confirmation" || !nextClientResponse.trim())
+  ) {
+    return {
+      updated: entry,
+      error:
+        "Client re-approval requires an explicit non-empty client re-confirmation response.",
+    };
   }
 
   const ts = nowIso();
@@ -353,11 +372,46 @@ export function applyDecisionEntryUpdate(
         ? `Confirmed: ${nextClientResponse.trim()}`
         : entry.decisionSummary;
 
+  const clientReconfirmedViaClarification =
+    actor === "client_confirmation" &&
+    nextStatus === "Confirmed" &&
+    Boolean(nextClientResponse.trim()) &&
+    (Boolean(entry.needsReapproval) ||
+      nextClientResponse.trim() !== entry.clientResponse.trim());
+
+  const nextNeedsReapproval =
+    nextStatus !== "Confirmed"
+      ? false
+      : patch.needsReapproval !== undefined
+        ? patch.needsReapproval
+        : clientReconfirmedViaClarification
+          ? false
+          : Boolean(entry.needsReapproval);
+
+  const nextReapprovalReason = nextNeedsReapproval
+    ? patch.reapprovalReason !== undefined
+      ? patch.reapprovalReason
+      : entry.reapprovalReason ?? null
+    : null;
+
+  const nextInternalAck = nextNeedsReapproval
+    ? patch.internalReviewAcknowledged ?? Boolean(entry.internalReviewAcknowledged)
+    : false;
+  const nextInternalAckAt = nextNeedsReapproval
+    ? patch.internalReviewAcknowledgedAt !== undefined
+      ? patch.internalReviewAcknowledgedAt
+      : entry.internalReviewAcknowledgedAt ?? null
+    : null;
+
   return {
     error: null,
     updated: {
       ...entry,
       ...patch,
+      needsReapproval: Boolean(nextNeedsReapproval),
+      reapprovalReason: nextReapprovalReason,
+      internalReviewAcknowledged: Boolean(nextInternalAck),
+      internalReviewAcknowledgedAt: nextInternalAckAt,
       status: nextStatus,
       clientResponse: nextClientResponse,
       decisionSummary: nextSummary,

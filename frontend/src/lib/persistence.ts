@@ -70,6 +70,12 @@ export function loadPersistedProject(
       briefMergeConflicts: Array.isArray(parsed.briefMergeConflicts)
         ? parsed.briefMergeConflicts
         : [],
+      traceabilityLinks: Array.isArray(parsed.traceabilityLinks)
+        ? parsed.traceabilityLinks
+        : [],
+      scopeChangeHistory: Array.isArray(parsed.scopeChangeHistory)
+        ? parsed.scopeChangeHistory
+        : [],
     };
   } catch {
     return null;

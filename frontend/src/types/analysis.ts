@@ -103,6 +103,7 @@ export interface DeliverableChecklistItem {
   status_label: string;
   source_requirement_id: string | null;
   completed: boolean;
+  estimated_hours?: number | null;
 }
 
 export interface GeneratedBrief {
@@ -256,6 +257,10 @@ export interface DecisionLedgerEntry {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  needsReapproval?: boolean;
+  reapprovalReason?: string | null;
+  internalReviewAcknowledged?: boolean;
+  internalReviewAcknowledgedAt?: string | null;
   history: DecisionHistoryEvent[];
 }
 
@@ -380,6 +385,136 @@ export interface UserProfile {
   created_at: string | null;
 }
 
+export type TraceabilityEdgeOrigin =
+  | "explicit"
+  | "user_approved"
+  | "unapproved_suggestion";
+
+export type TraceabilityEntityType =
+  | "requirement"
+  | "clarification"
+  | "missing_decision"
+  | "decision"
+  | "contradiction"
+  | "risk"
+  | "deliverable";
+
+export interface UserTraceabilityLink {
+  id: string;
+  requirementId: string;
+  targetType: "deliverable" | "decision" | "requirement";
+  targetId: string;
+  relationship: string;
+  rationale: string;
+  approvedByUser: true;
+  createdAt: string;
+}
+
+export interface TraceabilityLinkEdge {
+  id: string;
+  sourceType: TraceabilityEntityType;
+  sourceId: string;
+  sourceLabel: string;
+  targetType: TraceabilityEntityType;
+  targetId: string;
+  targetLabel: string;
+  relationship: string;
+  origin: TraceabilityEdgeOrigin;
+  explanation: string;
+}
+
+export interface DanglingTraceabilityReference {
+  id: string;
+  sourceType: TraceabilityEntityType;
+  sourceId: string;
+  missingTargetType: TraceabilityEntityType | "unknown";
+  missingTargetId: string;
+  detail: string;
+}
+
+export interface RequirementTraceSummary {
+  requirementId: string;
+  title: string;
+  status: ClassificationStatus;
+  evidenceQuote: string | null;
+  evidenceVerified: boolean;
+  linkedQuestionIds: string[];
+  linkedMissingDecisionIds: string[];
+  linkedDecisionIds: string[];
+  linkedContradictionIds: string[];
+  linkedRiskIds: string[];
+  linkedDeliverableIds: string[];
+  downstreamRequirementIds: string[];
+  upstreamRequirementIds: string[];
+  edges: TraceabilityLinkEdge[];
+  hasIncompleteTraceability: boolean;
+}
+
+export interface ProjectTraceabilityGraph {
+  tracesByRequirementId: Record<string, RequirementTraceSummary>;
+  allEdges: TraceabilityLinkEdge[];
+  unlinkedRequirements: Requirement[];
+  unlinkedDeliverables: DeliverableChecklistItem[];
+  danglingReferences: DanglingTraceabilityReference[];
+}
+
+export interface EffortImpactSummary {
+  status: "quantified" | "partial" | "unknown";
+  affectedDeliverablesCount: number;
+  estimatedDeliverablesCount: number;
+  unestimatedDeliverablesCount: number;
+  totalEstimatedHours: number | null;
+  note: string;
+}
+
+export interface ScopeChangeImpactPreview {
+  requirementId: string;
+  currentTitle: string;
+  currentDescription: string;
+  currentStatus: ClassificationStatus;
+  proposedTitle: string;
+  proposedDescription: string;
+  proposedStatus: ClassificationStatus;
+  changeSummary: string;
+  directlyAffectedIds: string[];
+  transitivelyAffectedIds: string[];
+  impactedRequirementIds: string[];
+  impactedDecisionIds: string[];
+  impactedClarificationIds: string[];
+  impactedRiskIds: string[];
+  impactedDeliverableIds: string[];
+  confirmedDecisionsRequiringReapproval: string[];
+  ripplePaths: string[];
+  effortImpact: EffortImpactSummary;
+  readinessBefore: ReadinessAssessment;
+  readinessAfter: ReadinessAssessment;
+}
+
+export interface ScopeChangeRecord {
+  id: string;
+  requirementId: string;
+  previousTitle: string;
+  previousDescription: string;
+  previousStatus: ClassificationStatus;
+  proposedTitle: string;
+  proposedDescription: string;
+  proposedStatus: ClassificationStatus;
+  changeSummary: string;
+  affectedRequirementIds: string[];
+  affectedDecisionIds: string[];
+  affectedClarificationIds: string[];
+  affectedRiskIds: string[];
+  affectedDeliverableIds: string[];
+  reapprovalDecisionIds: string[];
+  ripplePaths: string[];
+  effortImpact: EffortImpactSummary;
+  readinessScoreBefore: number;
+  readinessScoreAfter: number;
+  createdAt: string;
+  appliedAt: string | null;
+  status: "proposed" | "applied" | "cancelled";
+}
+
 export interface PersistedProjectState {
   version: 1;
   projectTitle?: string | null;
@@ -394,6 +529,8 @@ export interface PersistedProjectState {
   editedBriefFields?: EditableBriefFieldsMap;
   removedChecklistIds?: string[];
   briefMergeConflicts?: BriefMergeConflict[];
+  traceabilityLinks?: UserTraceabilityLink[];
+  scopeChangeHistory?: ScopeChangeRecord[];
   updatedAt: string;
 }
 

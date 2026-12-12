@@ -11,6 +11,7 @@ import {
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import type { RiskSeverity, ScopeRiskItem } from "@/types/analysis";
 import { ReadinessGauge } from "@/components/readiness/ReadinessGauge";
+import { TraceabilityImpactPanel } from "@/components/readiness/TraceabilityImpactPanel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -365,6 +366,8 @@ export function RiskReadinessView() {
           )}
         </CardContent>
       </Card>
+
+      <TraceabilityImpactPanel />
 
       <StageFooterNav
         backHref="/decisions"

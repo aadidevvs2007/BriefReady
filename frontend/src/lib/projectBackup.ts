@@ -94,6 +94,8 @@ export function buildProjectBackupPayload(params: {
     editedBriefFields: state.editedBriefFields ?? {},
     removedChecklistIds: state.removedChecklistIds ?? [],
     briefMergeConflicts: state.briefMergeConflicts ?? [],
+    traceabilityLinks: state.traceabilityLinks ?? [],
+    scopeChangeHistory: state.scopeChangeHistory ?? [],
     updatedAt: state.updatedAt || exportedAt,
   };
 
@@ -302,6 +304,20 @@ export function validateProjectBackupText(
       );
     }
     if (
+      entry.needsReapproval !== undefined &&
+      typeof entry.needsReapproval !== "boolean"
+    ) {
+      errors.push(`Decision ${entry.id} has an invalid 'needsReapproval' flag.`);
+    }
+    if (
+      entry.internalReviewAcknowledged !== undefined &&
+      typeof entry.internalReviewAcknowledged !== "boolean"
+    ) {
+      errors.push(
+        `Decision ${entry.id} has an invalid 'internalReviewAcknowledged' flag.`
+      );
+    }
+    if (
       entry.status === "Confirmed" &&
       !(entry.clientResponse ?? "").trim()
     ) {
@@ -368,6 +384,115 @@ export function validateProjectBackupText(
         `Checklist item ${cid} references requirement ${srcReq}, which is missing from active requirements.`
       );
     }
+    if (item.estimated_hours !== undefined && item.estimated_hours !== null) {
+      const est = Number(item.estimated_hours);
+      if (!Number.isFinite(est) || est < 0 || est > 10000) {
+        errors.push(
+          `Checklist item ${cid} has invalid estimated_hours (${String(item.estimated_hours)}).`
+        );
+      }
+    }
+  }
+
+  if (stateObj.traceabilityLinks !== undefined) {
+    if (!Array.isArray(stateObj.traceabilityLinks)) {
+      errors.push("Backup 'traceabilityLinks' must be an array when present.");
+    } else {
+      const linkIds = new Set<string>();
+      for (const rawLink of stateObj.traceabilityLinks as Array<Record<string, unknown>>) {
+        if (!rawLink || typeof rawLink !== "object") {
+          errors.push("Backup contains a malformed traceability link entry.");
+          break;
+        }
+        const lid = typeof rawLink.id === "string" ? rawLink.id.trim() : "";
+        const lReq = typeof rawLink.requirementId === "string" ? rawLink.requirementId.trim() : "";
+        const lType = typeof rawLink.targetType === "string" ? rawLink.targetType : "";
+        const lTarget = typeof rawLink.targetId === "string" ? rawLink.targetId.trim() : "";
+        if (!lid || !lReq || !lTarget || !["deliverable", "decision", "requirement"].includes(lType)) {
+          errors.push("Backup traceability link is missing valid id, requirementId, targetType, or targetId.");
+          break;
+        }
+        if (rawLink.approvedByUser !== true) {
+          errors.push(`Traceability link ${lid} must explicitly record approvedByUser: true.`);
+          break;
+        }
+        if (linkIds.has(lid)) {
+          errors.push(`Duplicate traceability link ID "${lid}" found in backup.`);
+          break;
+        }
+        linkIds.add(lid);
+        if (!reqIds.has(lReq)) {
+          warnings.push(`Traceability link ${lid} references missing requirement ${lReq}.`);
+        }
+      }
+    }
+  }
+
+  if (stateObj.scopeChangeHistory !== undefined) {
+    if (!Array.isArray(stateObj.scopeChangeHistory)) {
+      errors.push("Backup 'scopeChangeHistory' must be an array when present.");
+    } else {
+      const chgIds = new Set<string>();
+      for (const rawChg of stateObj.scopeChangeHistory as Array<Record<string, unknown>>) {
+        if (!rawChg || typeof rawChg !== "object") {
+          errors.push("Backup contains a malformed scopeChangeHistory entry.");
+          break;
+        }
+        const chgId = typeof rawChg.id === "string" ? rawChg.id.trim() : "";
+        const chgReq = typeof rawChg.requirementId === "string" ? rawChg.requirementId.trim() : "";
+        const chgStatus = typeof rawChg.status === "string" ? rawChg.status : "";
+        const prevStatus = typeof rawChg.previousStatus === "string" ? rawChg.previousStatus : "";
+        const propStatus = typeof rawChg.proposedStatus === "string" ? rawChg.proposedStatus : "";
+        if (
+          !chgId ||
+          !chgReq ||
+          !["proposed", "applied", "cancelled"].includes(chgStatus) ||
+          !["CONFIRMED", "UNCLEAR", "MISSING"].includes(prevStatus) ||
+          !["CONFIRMED", "UNCLEAR", "MISSING"].includes(propStatus)
+        ) {
+          errors.push("Backup scopeChangeHistory entry has invalid id, requirementId, or status.");
+          break;
+        }
+        const effortObj = rawChg.effortImpact as Record<string, unknown> | undefined;
+        if (!effortObj || typeof effortObj !== "object" || Array.isArray(effortObj)) {
+          errors.push(`Scope change ${chgId} is missing valid effortImpact metadata.`);
+          break;
+        }
+        if (
+          effortObj.totalEstimatedHours !== undefined &&
+          effortObj.totalEstimatedHours !== null
+        ) {
+          const hrs = Number(effortObj.totalEstimatedHours);
+          if (!Number.isFinite(hrs) || hrs < 0 || hrs > 10000) {
+            errors.push(
+              `Scope change ${chgId} has invalid totalEstimatedHours (${String(effortObj.totalEstimatedHours)}).`
+            );
+            break;
+          }
+        }
+        const scoreBefore = Number(rawChg.readinessScoreBefore);
+        const scoreAfter = Number(rawChg.readinessScoreAfter);
+        if (
+          !Number.isFinite(scoreBefore) ||
+          scoreBefore < 0 ||
+          scoreBefore > 100 ||
+          !Number.isFinite(scoreAfter) ||
+          scoreAfter < 0 ||
+          scoreAfter > 100
+        ) {
+          errors.push(`Scope change ${chgId} has out-of-range readiness scores.`);
+          break;
+        }
+        if (chgIds.has(chgId)) {
+          errors.push(`Duplicate scopeChangeHistory ID "${chgId}" found in backup.`);
+          break;
+        }
+        chgIds.add(chgId);
+        if (!reqIds.has(chgReq)) {
+          warnings.push(`Scope change ${chgId} references missing requirement ${chgReq}.`);
+        }
+      }
+    }
   }
 
   if (errors.length > 0) {
@@ -424,6 +549,12 @@ export function validateProjectBackupText(
     editedBriefFields: typedState.editedBriefFields ?? {},
     removedChecklistIds: typedState.removedChecklistIds ?? [],
     briefMergeConflicts: typedState.briefMergeConflicts ?? [],
+    traceabilityLinks: Array.isArray(typedState.traceabilityLinks)
+      ? typedState.traceabilityLinks
+      : [],
+    scopeChangeHistory: Array.isArray(typedState.scopeChangeHistory)
+      ? typedState.scopeChangeHistory
+      : [],
     updatedAt: new Date().toISOString(),
   };
 

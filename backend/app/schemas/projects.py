@@ -2,15 +2,75 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.analysis import (
     AnalysisResponse,
+    ClassificationStatus,
     DeliverableChecklistItem,
     GeneratedBrief,
     ReadinessClassification,
 )
+
+
+class UserTraceabilityLinkPayload(BaseModel):
+    """Explicit user-approved traceability link persisted with project state."""
+
+    id: str = Field(min_length=1, max_length=120)
+    requirementId: str = Field(min_length=1, max_length=120)
+    targetType: Literal["deliverable", "decision", "requirement"]
+    targetId: str = Field(min_length=1, max_length=120)
+    relationship: str = Field(default="user_linked", min_length=1, max_length=120)
+    rationale: str = Field(default="", max_length=2000)
+    approvedByUser: Literal[True] = True
+    createdAt: str = Field(min_length=1, max_length=120)
+
+
+class EffortImpactSummaryPayload(BaseModel):
+    """Deterministic baseline workload snapshot across affected deliverables."""
+
+    status: Literal["quantified", "partial", "unknown"]
+    affectedDeliverablesCount: int = Field(default=0, ge=0, le=10000)
+    estimatedDeliverablesCount: int = Field(default=0, ge=0, le=10000)
+    unestimatedDeliverablesCount: int = Field(default=0, ge=0, le=10000)
+    totalEstimatedHours: Optional[float] = Field(default=None, ge=0, le=10000)
+    note: str = Field(default="", max_length=2000)
+
+    @field_validator("totalEstimatedHours")
+    @classmethod
+    def check_finite_hours(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("totalEstimatedHours must be finite.")
+        return value
+
+
+class ScopeChangeRecordPayload(BaseModel):
+    """Append-only application history record for a confirmed scope change."""
+
+    id: str = Field(min_length=1, max_length=120)
+    requirementId: str = Field(min_length=1, max_length=120)
+    previousTitle: str = Field(min_length=1, max_length=500)
+    previousDescription: str = Field(default="", max_length=4000)
+    previousStatus: ClassificationStatus
+    proposedTitle: str = Field(min_length=1, max_length=500)
+    proposedDescription: str = Field(default="", max_length=4000)
+    proposedStatus: ClassificationStatus
+    changeSummary: str = Field(default="", max_length=2000)
+    affectedRequirementIds: List[str] = Field(default_factory=list)
+    affectedDecisionIds: List[str] = Field(default_factory=list)
+    affectedClarificationIds: List[str] = Field(default_factory=list)
+    affectedRiskIds: List[str] = Field(default_factory=list)
+    affectedDeliverableIds: List[str] = Field(default_factory=list)
+    reapprovalDecisionIds: List[str] = Field(default_factory=list)
+    ripplePaths: List[str] = Field(default_factory=list)
+    effortImpact: EffortImpactSummaryPayload
+    readinessScoreBefore: int = Field(ge=0, le=100)
+    readinessScoreAfter: int = Field(ge=0, le=100)
+    createdAt: str = Field(min_length=1, max_length=120)
+    appliedAt: Optional[str] = None
+    status: Literal["proposed", "applied", "cancelled"]
 
 
 class PersistedProjectStatePayload(BaseModel):
@@ -29,6 +89,8 @@ class PersistedProjectStatePayload(BaseModel):
     editedBriefFields: Dict[str, bool] = Field(default_factory=dict)
     removedChecklistIds: List[str] = Field(default_factory=list)
     briefMergeConflicts: List[Dict[str, Any]] = Field(default_factory=list)
+    traceabilityLinks: List[UserTraceabilityLinkPayload] = Field(default_factory=list)
+    scopeChangeHistory: List[ScopeChangeRecordPayload] = Field(default_factory=list)
     updatedAt: str = ""
 
 

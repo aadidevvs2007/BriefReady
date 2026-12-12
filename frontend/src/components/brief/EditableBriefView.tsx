@@ -89,6 +89,7 @@ export function EditableBriefView() {
     updateBriefField,
     checklist,
     toggleChecklistItem,
+    updateChecklistEffort,
     addChecklistItem,
     removeChecklistItem,
     clarificationResponses,
@@ -100,6 +101,7 @@ export function EditableBriefView() {
   } = useAnalysis();
   const { copiedKey, copyText } = useClipboard();
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
+  const [effortError, setEffortError] = useState<string | null>(null);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [openMenu, setOpenMenu] = useState<"export" | "backup" | null>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -671,6 +673,8 @@ export function EditableBriefView() {
             </div>
             <p className="text-xs text-slate-500">
               Track confirmed deliverables separately from unconfirmed items.
+              Optional estimated hours power downstream scope-change effort
+              impact (distinct from completion status).
             </p>
             {checklist.length > 0 && (
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
@@ -713,6 +717,41 @@ export function EditableBriefView() {
                       </span>
                     </label>
                     <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={0.5}
+                        placeholder="Est. hrs"
+                        aria-label={`Estimated hours for ${item.title}`}
+                        value={
+                          typeof item.estimated_hours === "number"
+                            ? item.estimated_hours
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "") {
+                            setEffortError(null);
+                            updateChecklistEffort(item.id, null);
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (
+                            !Number.isFinite(parsed) ||
+                            parsed < 0 ||
+                            parsed > 10000
+                          ) {
+                            setEffortError(
+                              "Estimated hours must be a finite number between 0 and 10000."
+                            );
+                            return;
+                          }
+                          setEffortError(null);
+                          updateChecklistEffort(item.id, parsed);
+                        }}
+                        className="w-20 rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none print:hidden"
+                      />
                       <Badge
                         variant={item.confirmed ? "confirmed" : "unclear"}
                       >
@@ -732,6 +771,15 @@ export function EditableBriefView() {
               </ul>
             )}
 
+            {effortError && (
+              <p
+                role="alert"
+                data-testid="checklist-effort-error"
+                className="text-xs font-medium text-red-700"
+              >
+                {effortError}
+              </p>
+            )}
             <form
               onSubmit={handleAddChecklist}
               className="flex gap-2 pt-2 print:hidden"

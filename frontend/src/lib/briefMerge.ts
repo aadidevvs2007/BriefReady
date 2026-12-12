@@ -461,6 +461,10 @@ export function mergeChecklistPreservingState(params: {
       ...rebuiltItem,
       id: prevMatch?.id ?? rebuiltItem.id,
       completed: prevMatch ? prevMatch.completed : rebuiltItem.completed,
+      estimated_hours:
+        prevMatch?.estimated_hours !== undefined
+          ? prevMatch.estimated_hours
+          : rebuiltItem.estimated_hours ?? null,
     });
   }
 

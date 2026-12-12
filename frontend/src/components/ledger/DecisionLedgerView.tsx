@@ -59,6 +59,8 @@ export function DecisionLedgerView() {
     setSelectedDecisionId,
     updateDecisionEntry,
     addDecisionEntry,
+    acknowledgeDecisionReapprovalReview,
+    recordDecisionClientReapproval,
     projectIndex,
     switchPersistedProject,
     focusRequirementInDashboard,
@@ -96,6 +98,7 @@ export function DecisionLedgerView() {
   const [draftSummary, setDraftSummary] = useState("");
   const [draftNotes, setDraftNotes] = useState("");
   const [draftImpact, setDraftImpact] = useState<RiskSeverity>("MEDIUM");
+  const [reapprovalResponseDraft, setReapprovalResponseDraft] = useState("");
 
   const entryId = activeEntry?.id ?? null;
   const entryUpdatedAt = activeEntry?.updatedAt ?? null;
@@ -109,6 +112,7 @@ export function DecisionLedgerView() {
     setDraftSummary(activeEntry.decisionSummary);
     setDraftNotes(activeEntry.notes);
     setDraftImpact(activeEntry.impact);
+    setReapprovalResponseDraft("");
     setValidationError(null);
     setSaveNotice(null);
     // Sync form drafts only when switching entries or after an explicit entry save/update.
@@ -191,6 +195,25 @@ export function DecisionLedgerView() {
     } else {
       setSaveNotice(
         `${activeEntry.id} marked '${nextStatus}'. Risks, Readiness, and Brief synchronized.`
+      );
+    }
+  };
+
+  const handleRecordClientReapproval = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEntry) return;
+    setValidationError(null);
+    setSaveNotice(null);
+    const res = await recordDecisionClientReapproval(
+      activeEntry.id,
+      reapprovalResponseDraft
+    );
+    if (!res.ok) {
+      setValidationError(res.error);
+    } else {
+      setReapprovalResponseDraft("");
+      setSaveNotice(
+        `Client re-approval recorded for ${activeEntry.id}. Prior confirmation archived in history.`
       );
     }
   };
@@ -548,6 +571,9 @@ export function DecisionLedgerView() {
                         {entry.id}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {entry.needsReapproval && (
+                          <Badge variant="unclear">Re-approval Needed</Badge>
+                        )}
                         <Badge variant={impactBadgeVariant(entry.impact)}>
                           {entry.impact}
                         </Badge>
@@ -626,6 +652,76 @@ export function DecisionLedgerView() {
                     <div className="flex items-start gap-2">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                       <span>{saveNotice}</span>
+                    </div>
+                  </Alert>
+                )}
+
+                {activeEntry.needsReapproval && (
+                  <Alert
+                    variant="warning"
+                    data-testid="decision-reapproval-banner"
+                  >
+                    <div className="space-y-3 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-amber-900">
+                            Scope Change Flagged — Client Re-approval Required
+                          </p>
+                          <p className="text-amber-800">
+                            {activeEntry.reapprovalReason ||
+                              "An upstream requirement change affects this confirmed decision. Original client approval wording remains preserved below."}
+                          </p>
+                        </div>
+                        {activeEntry.internalReviewAcknowledged ? (
+                          <Badge
+                            variant="unclear"
+                            data-testid="internal-review-ack-badge"
+                          >
+                            Internally Reviewed (Client Re-approval Pending)
+                          </Badge>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="acknowledge-reapproval-review-btn"
+                            onClick={() => {
+                              acknowledgeDecisionReapprovalReview(activeEntry.id);
+                              setSaveNotice(
+                                `Internal team review logged for ${activeEntry.id}. Client re-approval is still required.`
+                              );
+                            }}
+                          >
+                            Acknowledge Impact Internally
+                          </Button>
+                        )}
+                      </div>
+
+                      <form
+                        onSubmit={handleRecordClientReapproval}
+                        className="flex flex-wrap items-center gap-2 border-t border-amber-200/80 pt-2.5"
+                      >
+                        <input
+                          type="text"
+                          aria-label="Revised Client Re-approval Response"
+                          value={reapprovalResponseDraft}
+                          onChange={(e) =>
+                            setReapprovalResponseDraft(e.target.value)
+                          }
+                          placeholder="Enter explicit client re-confirmation for revised scope..."
+                          className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          data-testid="record-client-reapproval-btn"
+                          disabled={
+                            !isBackendReady || !reapprovalResponseDraft.trim()
+                          }
+                        >
+                          Record Client Re-approval
+                        </Button>
+                      </form>
                     </div>
                   </Alert>
                 )}
