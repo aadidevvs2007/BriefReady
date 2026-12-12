@@ -72,7 +72,11 @@ BriefReady converts messy, ambiguous client project requests into verified requi
    - Unauthenticated clients can **Approve Scope**, **Request Changes** (written reason required), or **Comment / Ask a Question** against an allowlisted immutable snapshot without seeing internal notes, private risks, re-approval flags, or owner PII.
    - Overall scope approval never auto-confirms Decision Ledger items; decision-targeted client feedback must be explicitly reviewed and recorded by the owner into the Decision Ledger.
 
-10. **Multi-Layer Quota, Rate-Limit & Privacy Guardrails**
+10. **Integrated Interactive Walkthrough Tutorial (`TutorialPlayer` in `AppShell`)**
+   - A compact floating **Tutorial** launcher (`bottom-left`, zero-autoplay) appears strictly on authenticated workspace & Project Library routes (`/projects`, `/workspace`, `/dashboard`, `/clarifications`, `/decisions`, `/readiness`, `/brief`) and stays hidden on landing, auth, and public client `/review*` routes.
+   - Expands smoothly between a **Corner Mini-Player** (play/pause, timeline scrubbing, WebVTT closed captions `CC`, chapter jump selector) and a **Maximized Walkthrough Modal** featuring all 9 chaptered walkthrough sections (`09:27`, `1280×720` H.264 + AAC MP4), synchronized clickable transcript cues (`frontend/public/tutorial/`), `Escape` minimization, and continuous single-`<video>` playback preservation.
+
+11. **Multi-Layer Quota, Rate-Limit & Privacy Guardrails**
    - Supports Turnstile verification, fixed-window client IP rate limiting, daily global Gemini quota limits, concurrent extraction caps, strict payload/Pydantic bounds, zero raw-prompt logging, and explicit Gemini Free Tier privacy disclosure before submission.
 
 ---
@@ -169,16 +173,16 @@ Set `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` in `frontend/.env.local` fo
 BriefReady validates backend intelligence parity, schema constraints, wake-up/POST gating UX, brief merge preservation, security protections, and end-to-end user journeys offline without calling live Gemini:
 
 ```bash
-# Backend tests (62/62) & dependency integrity
+# Backend tests (68/68) & dependency integrity
 python -m pytest backend/tests
 python -m pip check
 
-# Frontend typecheck, unit/integration & DB security tests (37/37), and production build
+# Frontend typecheck, unit/integration & DB security tests (52/52), and production build
 npm --prefix frontend run typecheck
 npm --prefix frontend test
 npm --prefix frontend run build
 
-# End-to-end workflow tests (6/6 via Playwright; start local backend on port 8000 first)
+# End-to-end workflow tests (9/9 via Playwright)
 npm --prefix frontend run test:e2e
 ```
 
@@ -207,23 +211,26 @@ BriefReady/
 │   │   │   └── brief_builder.py           # Deterministic brief & deliverables builder
 │   │   ├── schemas/analysis.py            # Pydantic request/response, Decision Ledger & Readiness contracts
 │   │   └── services/                      # Analyzer orchestration, Redis quota, rate limiting, Turnstile, samples
-│   └── tests/                             # 55 deterministic pytest cases across 5 suites
+│   └── tests/                             # 68 deterministic pytest cases across 7 suites
 ├── frontend/
+│   ├── public/tutorial/                   # 9-chapter 1280x720 MP4 walkthrough, WebVTT chapters/captions & transcript
 │   ├── src/
-│   │   ├── app/                           # App Router pages (/, /workspace, /dashboard, /clarifications, /decisions, /readiness, /brief)
+│   │   ├── app/                           # App Router pages (/, /projects, /workspace, /dashboard, /clarifications, /decisions, /readiness, /brief, /review)
 │   │   ├── components/
 │   │   │   ├── intake/                    # RequestWorkspace & TurnstileWidget (strict POST gating)
-│   │   │   ├── status/                    # BackendConnectionStatus cold-start indicator
+│   │   │   ├── status/                    # BackendConnectionStatus & StartupGate cold-start indicator
 │   │   │   ├── analysis/                  # IntelligenceDashboard
 │   │   │   ├── decisions/ & ledger/       # DecisionsView & DecisionLedgerView
-│   │   │   ├── readiness/                 # RiskReadinessView & ReadinessGauge
+│   │   │   ├── readiness/                 # RiskReadinessView, ReadinessGauge & TraceabilityImpactPanel
 │   │   │   ├── clarification/             # ClarificationWorkspace
-│   │   │   ├── brief/                     # EditableBriefView (merge conflicts, checklists, export)
+│   │   │   ├── brief/                     # EditableBriefView & ClientReviewSharePanel
+│   │   │   ├── review/                    # ClientReviewPortal
+│   │   │   ├── tutorial/                  # TutorialPlayer floating mini/maximized walkthrough player
 │   │   │   └── evidence/                  # EvidenceHighlighter
-│   │   ├── contexts/AnalysisContext.tsx   # Unified workspace, persistence, ledger, readiness & rebuild state
+│   │   ├── contexts/                      # AnalysisContext.tsx & AuthContext.tsx
 │   │   ├── hooks/useBackendWakeup.ts      # /health -> /ready cold-start poller
-│   │   └── lib/                           # api.ts, briefMerge.ts, decisionLedger.ts, readiness.ts, persistence.ts, exportBrief.ts
-│   └── tests/                             # 18 Vitest unit/UI tests + 3 Playwright E2E specs
+│   │   └── lib/                           # api.ts, briefMerge.ts, decisionLedger.ts, readiness.ts, traceability.ts, tutorialChapters.ts, persistence.ts, exportBrief.ts
+│   └── tests/                             # 52 Vitest unit/UI/DB tests + 9 Playwright E2E specs
 ├── docs/                                  # Architecture, AI Usage, API Contract, Testing, Security & Ops docs
 ├── render.yaml                            # Legacy Singapore Render Blueprint (https://briefready-api-n3c9.onrender.com)
 └── SECURITY.md                            # Private vulnerability reporting policy

@@ -1049,4 +1049,189 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("tutorial floating mini-player: hidden on public routes, loads real video, expands mini <-> maximized with chapters, captions, keyboard & mobile responsiveness", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const shotDir = process.env.BRIEFREADY_TUTORIAL_SCREENSHOT_DIR;
+
+    // Ensure StartupGate resolves immediately even when Playwright runs standalone without backend
+    await page.route("**/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "ok",
+          app: "BriefReady API",
+          gemini_configured: false,
+          turnstile_enabled: false,
+        }),
+      });
+    });
+    await page.route("**/ready", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ready: true, checks: { api: "ok" } }),
+      });
+    });
+    await page.route("**/api/samples", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: "[]",
+      });
+    });
+
+    // 1. Launcher MUST be hidden on public & review routes
+    for (const hiddenRoute of ["/", "/login", "/signup", "/forgot-password", "/review"]) {
+      await page.goto(hiddenRoute);
+      await expect(page.getByTestId("tutorial-player-root")).toHaveCount(0);
+    }
+
+    // Clear expected 400/404 if /review token missing
+    consoleErrors.length = 0;
+
+    // 2. Navigate to authenticated workspace /projects and /workspace -> visible collapsed launcher, zero autoplay
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/projects");
+    await expect(page.getByTestId("tutorial-launcher-btn")).toBeVisible();
+
+    await page.goto("/workspace");
+    const launcher = page.getByTestId("tutorial-launcher-btn");
+    await expect(launcher).toBeVisible();
+
+    const video = page.getByTestId("tutorial-video-element");
+    const pausedInitial = await video.evaluate((el: HTMLVideoElement) => el.paused);
+    expect(pausedInitial).toBe(true);
+
+    if (shotDir) {
+      await page.screenshot({
+        path: `${shotDir}/01-collapsed-launcher-1440x900.png`,
+        fullPage: false,
+      });
+    }
+
+    // 3. Click launcher -> Mini corner player opens cleanly & real MP4 loads
+    await launcher.click();
+    await expect(page.getByTestId("tutorial-mini-player")).toBeVisible();
+
+    // Wait for MP4 metadata (or check real duration & dimensions)
+    await expect
+      .poll(async () =>
+        video.evaluate((el: HTMLVideoElement) => ({
+          readyState: el.readyState,
+          duration: el.duration,
+          w: el.videoWidth,
+          h: el.videoHeight,
+          tracks: el.textTracks.length,
+          errorCode: el.error?.code ?? null,
+        }))
+      )
+      .toMatchObject({
+        w: 1280,
+        h: 720,
+        tracks: 2,
+        errorCode: null,
+      });
+
+    const meta = await video.evaluate((el: HTMLVideoElement) => ({
+      duration: el.duration,
+      readyState: el.readyState,
+    }));
+    expect(meta.readyState).toBeGreaterThanOrEqual(1);
+    expect(meta.duration).toBeGreaterThan(500);
+
+    // Toggle CC captions -> textTracks becomes showing
+    await page.getByTestId("tutorial-captions-toggle").click();
+    const ccShowing = await video.evaluate((el: HTMLVideoElement) =>
+      Array.from(el.textTracks).some((t) => t.kind === "captions" && t.mode === "showing")
+    );
+    expect(ccShowing).toBe(true);
+
+    // Play and advance video time cleanly
+    await page.getByTestId("tutorial-play-toggle").click();
+    await expect
+      .poll(async () => video.evaluate((el: HTMLVideoElement) => !el.paused && el.currentTime > 0.1))
+      .toBe(true);
+
+    if (shotDir) {
+      await page.screenshot({
+        path: `${shotDir}/02-mini-player-1440x900.png`,
+        fullPage: false,
+      });
+    }
+
+    // 4. Maximize -> same DOM element, dialog modal, 9 chapters, transcript, chapter jump
+    await page.getByTestId("tutorial-maximize-btn").click();
+    const dialog = page.getByTestId("tutorial-maximized-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("role", "dialog");
+    await expect(page.getByTestId("tutorial-chapters-list").locator("button")).toHaveCount(9);
+    await expect(page.getByTestId("tutorial-transcript-panel")).toBeVisible();
+
+    await page.getByTestId("tutorial-chapter-btn-ch5").click();
+    const ch5Time = await video.evaluate((el: HTMLVideoElement) => el.currentTime);
+    expect(ch5Time).toBeGreaterThan(200);
+    await expect
+      .poll(async () =>
+        video.evaluate((el: HTMLVideoElement) => !el.seeking && el.readyState >= 2)
+      )
+      .toBe(true);
+    await page.waitForTimeout(200);
+
+    if (shotDir) {
+      await page.screenshot({
+        path: `${shotDir}/03-maximized-player-1440x900.png`,
+        fullPage: false,
+      });
+    }
+
+    // Responsive verification across Desktop (1280x800), Tablet (768x1024), Mobile (390x844)
+    for (const vp of [
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(150);
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+      );
+      expect(hasOverflow).toBe(false);
+      if (shotDir) {
+        await page.screenshot({
+          path: `${shotDir}/04-maximized-${vp.width}x${vp.height}.png`,
+          fullPage: false,
+        });
+      }
+    }
+
+    // 5. Press Escape -> returns cleanly to Mini corner player & check mobile mini layout too
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("tutorial-mini-player")).toBeVisible();
+    await expect(page.getByTestId("tutorial-maximized-dialog")).toHaveCount(0);
+    if (shotDir) {
+      await page.screenshot({
+        path: `${shotDir}/05-mini-mobile-390x844.png`,
+        fullPage: false,
+      });
+    }
+
+    // 6. Close -> pauses video and collapses back to launcher pill
+    await page.getByTestId("tutorial-close-btn").click();
+    await expect(page.getByTestId("tutorial-launcher-btn")).toBeVisible();
+    const pausedAfterClose = await video.evaluate((el: HTMLVideoElement) => el.paused);
+    expect(pausedAfterClose).toBe(true);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

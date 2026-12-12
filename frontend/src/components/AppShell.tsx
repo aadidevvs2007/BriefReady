@@ -7,6 +7,7 @@ import { WorkspaceSidebar } from "@/components/WorkspaceSidebar";
 import { CloudSyncBanner } from "@/components/projects/CloudSyncBanner";
 import { StartupGate } from "@/components/status/StartupGate";
 import { OnboardingGuideModal } from "@/components/ui/OnboardingGuideModal";
+import { TutorialPlayer } from "@/components/tutorial/TutorialPlayer";
 
 const WORKSPACE_ROUTES = new Set([
   "/workspace",
@@ -34,11 +35,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {inWorkspace ? (
         <div className="mx-auto flex min-h-[calc(100vh-53px)] max-w-[1440px] flex-col md:flex-row">
           <WorkspaceSidebar />
-          <div className="min-w-0 flex-1 bg-slate-50">{children}</div>
+          <div className="min-w-0 flex-1 bg-slate-50 pb-16">{children}</div>
         </div>
       ) : (
         children
       )}
+      <TutorialPlayer />
     </StartupGate>
   );
 }
