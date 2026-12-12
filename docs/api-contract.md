@@ -118,6 +118,24 @@ Existing saved projects without these optional fields continue loading cleanly w
 
 ---
 
+## Authenticated Client Review Management (`/api/projects/{project_id}/review-links`)
+
+Protected by Supabase Auth JWT (`Authorization: Bearer <jwt>`), owner verification, PostgreSQL `FORCE ROW LEVEL SECURITY`, and project rate limits (`PROJECT_OPS_PER_MINUTE`). Zero Gemini calls are made.
+
+- `GET /api/projects/{project_id}/review-links` -> `ProjectReviewLinksListResponse`: Returns review link metadata (`id`, `snapshot_version`, `snapshot_hash`, `snapshot_is_latest`, `effective_status`, `expires_at`, `revoked_at`, `snapshot_payload`, chronological `responses[]`). Never returns `token_hash` or raw tokens.
+- `POST /api/projects/{project_id}/review-links` -> `CreateReviewLinkResponse` (`201 Created`): Accepts allowlist filters (`included_requirement_ids`, `included_deliverable_ids`, `included_decision_ids`, `include_effort_estimates`, `review_instructions`, `expires_in_days` default `14`, `revoke_existing_active`), computes canonical SHA-256 `snapshot_hash`, stores SHA-256 `token_hash` only, and returns `raw_token` + `/review#token=...` once.
+- `POST /api/projects/{project_id}/review-links/{review_id}/revoke` -> `OwnerReviewLinkRecord`: Immediately sets `revoked_at` so public access returns uniform `404 REVIEW_UNAVAILABLE`.
+- `POST /api/projects/{project_id}/review-links/{review_id}/responses/{response_id}/applied` -> `ClientReviewResponseItem`: Marks an explicit decision-targeted client response as `applied_to_ledger = true` after owner review.
+
+## Public Capability Review Endpoints (`/api/public/reviews/*`)
+
+Every response forces `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. All endpoints use POST JSON bodies so raw capability tokens never enter URL paths or query strings, and return uniform `404 REVIEW_UNAVAILABLE` for invalid, expired, or revoked tokens.
+
+- `POST /api/public/reviews/inspect` -> `PublicReviewInspectResponse`: Rate-limited (`PUBLIC_REVIEW_READS_PER_MINUTE = 30`); hashes bearer `token` with SHA-256 and calls `public.get_public_client_review(p_token_hash)`. Returns allowlisted `snapshot_payload`, `snapshot_version`, `snapshot_is_latest`, expiry, and public responses.
+- `POST /api/public/reviews/respond` -> `PublicReviewSubmitResponse`: Rate-limited (`PUBLIC_REVIEW_WRITES_PER_MINUTE = 10`), enforces Turnstile when `TURNSTILE_ENABLED=true`, validates written comments (`>= 3` chars for `request_changes`/`comment`), verifies optional `target_item_id` membership in `snapshot_payload`, deduplicates matching retries via `submission_key` while rejecting altered replays with `409 IDEMPOTENCY_KEY_MISMATCH`, and calls `public.submit_public_client_review(...)` (`FOR UPDATE` row lock). Overall approvals never auto-confirm individual Decision Ledger records.
+
+---
+
 ## Frontend Rate-Limit & Error Structure
 
 Rate-limited or blocked requests return structured details (e.g., `code`, `message`, optional `retry_after`, and `preserve_input: true`) so the client retains typed workspace drafts without data loss. All server POST requests are also pre-gated in the UI whenever `connectionState !== "ready"`.

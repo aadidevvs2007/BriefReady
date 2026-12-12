@@ -7,9 +7,17 @@ import type {
   BriefRebuildResponsePayload,
   CloudProjectRecord,
   CloudProjectSummary,
+  ClientReviewResponseItem,
+  CreateReviewLinkRequest,
+  CreateReviewLinkResponse,
+  OwnerReviewLinkRecord,
   PersistedProjectState,
   ProjectCreateOrUpdatePayload,
   ProjectMigrationResponse,
+  ProjectReviewLinksListResponse,
+  PublicReviewInspectResponse,
+  PublicReviewSubmitRequest,
+  PublicReviewSubmitResponse,
   SampleRequestPreset,
   UserProfile,
 } from "@/types/analysis";
@@ -304,6 +312,112 @@ export async function migrateLocalProjectsToCloud(
     method: "POST",
     headers: authHeaders(accessToken, true),
     body: JSON.stringify({ items }),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function listProjectReviewLinks(
+  accessToken: string,
+  projectId: string
+): Promise<ProjectReviewLinksListResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/review-links`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function createProjectReviewLink(
+  accessToken: string,
+  projectId: string,
+  payload: CreateReviewLinkRequest
+): Promise<CreateReviewLinkResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/review-links`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function revokeProjectReviewLink(
+  accessToken: string,
+  projectId: string,
+  reviewId: string
+): Promise<OwnerReviewLinkRecord> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/review-links/${encodeURIComponent(reviewId)}/revoke`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function markReviewResponseApplied(
+  accessToken: string,
+  projectId: string,
+  reviewId: string,
+  responseId: string
+): Promise<ClientReviewResponseItem> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/review-links/${encodeURIComponent(reviewId)}/responses/${encodeURIComponent(responseId)}/applied`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function inspectPublicClientReview(
+  token: string
+): Promise<PublicReviewInspectResponse> {
+  const res = await fetch(`${getApiBaseUrl()}/api/public/reviews/inspect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function submitPublicClientReview(
+  payload: PublicReviewSubmitRequest
+): Promise<PublicReviewSubmitResponse> {
+  const res = await fetch(`${getApiBaseUrl()}/api/public/reviews/respond`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw await parseErrorResponse(res);

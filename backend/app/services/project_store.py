@@ -7,7 +7,7 @@ Zero Gemini calls are performed in any storage or migration operation.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import threading
 from typing import Any, Dict, List, Optional
 import uuid
@@ -26,7 +26,24 @@ from app.schemas.projects import (
     ProjectMigrationResponse,
     UserProfileResponse,
 )
+from app.schemas.reviews import (
+    ClientReviewResponseItem,
+    ClientReviewSnapshotPayload,
+    CreateReviewLinkRequest,
+    CreateReviewLinkResponse,
+    OwnerReviewLinkRecord,
+    ProjectReviewLinksListResponse,
+    PublicClientReviewResponseItem,
+    PublicReviewInspectResponse,
+    PublicReviewSubmitRequest,
+    PublicReviewSubmitResponse,
+    ReviewLinkEffectiveStatus,
+)
 from app.services.auth import AuthenticatedUser
+from app.services.review_links import (
+    build_allowlisted_review_snapshot,
+    generate_review_token,
+)
 
 
 class ProjectStoreUnavailableError(Exception):
@@ -49,6 +66,100 @@ class ProjectVersionConflictError(Exception):
     ) -> None:
         super().__init__(message)
         self.server_project = server_project
+
+
+class ReviewNotFoundError(Exception):
+    """Raised when an owner-managed review link or response does not exist."""
+
+
+class ReviewUnavailableError(Exception):
+    """Raised on invalid, expired, or revoked public review links (anti-enumeration)."""
+
+
+class ReviewValidationError(Exception):
+    """Raised on invalid client review submission inputs."""
+
+    def __init__(self, message: str, *, code: str = "INVALID_REVIEW_INPUT") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ReviewIdempotencyConflictError(Exception):
+    """Raised when a submission_key is replayed with altered payload contents."""
+
+    def __init__(self, message: str, *, code: str = "IDEMPOTENCY_KEY_MISMATCH") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _parse_iso_utc(raw: Any) -> datetime:
+    text = str(raw or "").strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _compute_effective_status(row: Dict[str, Any]) -> ReviewLinkEffectiveStatus:
+    if row.get("revoked_at"):
+        return "revoked"
+    try:
+        if _parse_iso_utc(row.get("expires_at")) <= datetime.now(timezone.utc):
+            return "expired"
+    except Exception:
+        return "expired"
+    status_val = str(row.get("status") or "pending")
+    if status_val in ("pending", "approved", "changes_requested", "commented"):
+        return status_val  # type: ignore[return-value]
+    return "pending"
+
+
+def _row_to_owner_response(row: Dict[str, Any]) -> ClientReviewResponseItem:
+    return ClientReviewResponseItem(
+        id=str(row["id"]),
+        review_link_id=str(row["review_link_id"]),
+        snapshot_hash=str(row["snapshot_hash"]),
+        response_type=row["response_type"],
+        client_display_name=str(row.get("client_display_name") or ""),
+        comment=str(row.get("comment") or ""),
+        target_item_type=row.get("target_item_type") or "overall",
+        target_item_id=row.get("target_item_id"),
+        applied_to_ledger=bool(row.get("applied_to_ledger", False)),
+        applied_at=str(row["applied_at"]) if row.get("applied_at") else None,
+        created_at=str(row.get("created_at") or _utc_now_iso()),
+    )
+
+
+def _row_to_owner_review_record(
+    row: Dict[str, Any],
+    *,
+    current_project_version: int,
+    responses: List[ClientReviewResponseItem],
+) -> OwnerReviewLinkRecord:
+    snapshot_version = int(row.get("snapshot_version") or 1)
+    return OwnerReviewLinkRecord(
+        id=str(row["id"]),
+        project_id=str(row["project_id"]),
+        snapshot_version=snapshot_version,
+        snapshot_hash=str(row["snapshot_hash"]),
+        snapshot_is_latest=(snapshot_version == current_project_version),
+        status=row.get("status") or "pending",
+        effective_status=_compute_effective_status(row),
+        expires_at=str(row["expires_at"]),
+        revoked_at=str(row["revoked_at"]) if row.get("revoked_at") else None,
+        replaced_by_id=str(row["replaced_by_id"]) if row.get("replaced_by_id") else None,
+        latest_response_at=(
+            str(row["latest_response_at"]) if row.get("latest_response_at") else None
+        ),
+        created_at=str(row.get("created_at") or _utc_now_iso()),
+        updated_at=str(row.get("updated_at") or _utc_now_iso()),
+        snapshot_payload=ClientReviewSnapshotPayload.model_validate(
+            row["snapshot_payload"]
+        ),
+        responses=responses,
+    )
 
 
 def _utc_now_iso() -> str:
@@ -178,6 +289,44 @@ class BaseProjectStore:
         user: AuthenticatedUser,
         items: List[PersistedProjectStatePayload],
     ) -> ProjectMigrationResponse:
+        raise NotImplementedError
+
+    def list_review_links(
+        self, user: AuthenticatedUser, project_id: str
+    ) -> ProjectReviewLinksListResponse:
+        raise NotImplementedError
+
+    def create_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        payload: CreateReviewLinkRequest,
+    ) -> CreateReviewLinkResponse:
+        raise NotImplementedError
+
+    def revoke_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+    ) -> OwnerReviewLinkRecord:
+        raise NotImplementedError
+
+    def mark_review_response_applied(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+        response_id: str,
+    ) -> ClientReviewResponseItem:
+        raise NotImplementedError
+
+    def get_public_review(self, token_hash: str) -> PublicReviewInspectResponse:
+        raise NotImplementedError
+
+    def submit_public_review(
+        self, token_hash: str, payload: PublicReviewSubmitRequest
+    ) -> PublicReviewSubmitResponse:
         raise NotImplementedError
 
 
@@ -451,6 +600,303 @@ class SupabaseProjectStore(BaseProjectStore):
     ) -> ProjectMigrationResponse:
         return _execute_migration(self, user, items)
 
+    def _public_rpc_headers(self) -> Dict[str, str]:
+        return {
+            "apikey": self.apikey,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    def list_review_links(
+        self, user: AuthenticatedUser, project_id: str
+    ) -> ProjectReviewLinksListResponse:
+        project = self.get_project(user, project_id)
+        try:
+            with self._client() as client:
+                links_resp = client.get(
+                    f"{self.base_rest_url}/client_review_links",
+                    headers=self._headers(user),
+                    params={
+                        "project_id": f"eq.{project_id}",
+                        "owner_id": f"eq.{user.user_id}",
+                        "select": (
+                            "id,project_id,owner_id,snapshot_version,snapshot_hash,"
+                            "snapshot_payload,status,expires_at,revoked_at,"
+                            "replaced_by_id,latest_response_at,created_at,updated_at"
+                        ),
+                        "order": "created_at.desc",
+                    },
+                )
+                if links_resp.status_code in (401, 403):
+                    raise ProjectForbiddenError("Permission denied accessing review links.")
+                links_resp.raise_for_status()
+                link_rows = links_resp.json() or []
+
+                responses_resp = client.get(
+                    f"{self.base_rest_url}/client_review_responses",
+                    headers=self._headers(user),
+                    params={
+                        "project_id": f"eq.{project_id}",
+                        "select": (
+                            "id,review_link_id,snapshot_hash,response_type,"
+                            "client_display_name,comment,target_item_type,"
+                            "target_item_id,applied_to_ledger,applied_at,created_at"
+                        ),
+                        "order": "created_at.asc",
+                    },
+                )
+                if responses_resp.status_code in (401, 403):
+                    raise ProjectForbiddenError("Permission denied reading review feedback.")
+                responses_resp.raise_for_status()
+                resp_rows = responses_resp.json() or []
+        except (ProjectForbiddenError, ProjectNotFoundError):
+            raise
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to load client review links from cloud storage."
+            ) from exc
+
+        by_link: Dict[str, List[ClientReviewResponseItem]] = {}
+        for rrow in resp_rows:
+            item = _row_to_owner_response(rrow)
+            by_link.setdefault(item.review_link_id, []).append(item)
+
+        records = [
+            _row_to_owner_review_record(
+                row,
+                current_project_version=project.version,
+                responses=by_link.get(str(row["id"]), []),
+            )
+            for row in link_rows
+            if str(row.get("owner_id")) == user.user_id
+        ]
+        return ProjectReviewLinksListResponse(
+            project_id=project.id,
+            current_project_version=project.version,
+            review_links=records,
+        )
+
+    def create_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        payload: CreateReviewLinkRequest,
+    ) -> CreateReviewLinkResponse:
+        project = self.get_project(user, project_id)
+        snapshot, snapshot_hash = build_allowlisted_review_snapshot(project, payload)
+        raw_token, token_hash = generate_review_token()
+        review_id = f"rev_{uuid.uuid4().hex[:16]}"
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(days=payload.expires_in_days)).isoformat()
+
+        try:
+            with self._client() as client:
+                insert_resp = client.post(
+                    f"{self.base_rest_url}/client_review_links",
+                    headers=self._headers(user, prefer="return=representation"),
+                    json={
+                        "id": review_id,
+                        "project_id": project.id,
+                        "owner_id": user.user_id,
+                        "token_hash": token_hash,
+                        "snapshot_version": project.version,
+                        "snapshot_hash": snapshot_hash,
+                        "snapshot_payload": snapshot.model_dump(mode="json"),
+                        "status": "pending",
+                        "expires_at": expires_iso,
+                    },
+                )
+                if insert_resp.status_code in (401, 403):
+                    raise ProjectForbiddenError("Permission denied issuing client review link.")
+                insert_resp.raise_for_status()
+                created_rows = insert_resp.json()
+                created_row = created_rows[0]
+
+                if payload.revoke_existing_active:
+                    client.patch(
+                        f"{self.base_rest_url}/client_review_links",
+                        headers=self._headers(user),
+                        params={
+                            "project_id": f"eq.{project.id}",
+                            "owner_id": f"eq.{user.user_id}",
+                            "id": f"neq.{review_id}",
+                            "revoked_at": "is.null",
+                        },
+                        json={"revoked_at": now_iso, "replaced_by_id": review_id},
+                    )
+        except (ProjectForbiddenError, ProjectNotFoundError):
+            raise
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to persist new client review link."
+            ) from exc
+
+        record = _row_to_owner_review_record(
+            created_row,
+            current_project_version=project.version,
+            responses=[],
+        )
+        return CreateReviewLinkResponse(
+            review_link=record,
+            raw_token=raw_token,
+            share_fragment_path=f"/review#token={raw_token}",
+        )
+
+    def revoke_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+    ) -> OwnerReviewLinkRecord:
+        project = self.get_project(user, project_id)
+        now_iso = _utc_now_iso()
+        try:
+            with self._client() as client:
+                patch_resp = client.patch(
+                    f"{self.base_rest_url}/client_review_links",
+                    headers=self._headers(user, prefer="return=representation"),
+                    params={
+                        "id": f"eq.{review_id}",
+                        "project_id": f"eq.{project.id}",
+                        "owner_id": f"eq.{user.user_id}",
+                    },
+                    json={"revoked_at": now_iso},
+                )
+                if patch_resp.status_code in (401, 403):
+                    raise ProjectForbiddenError("Permission denied revoking review link.")
+                patch_resp.raise_for_status()
+                rows = patch_resp.json() or []
+                if not rows:
+                    raise ReviewNotFoundError(f"Review link '{review_id}' was not found.")
+                resp_rows_res = client.get(
+                    f"{self.base_rest_url}/client_review_responses",
+                    headers=self._headers(user),
+                    params={
+                        "review_link_id": f"eq.{review_id}",
+                        "select": (
+                            "id,review_link_id,snapshot_hash,response_type,"
+                            "client_display_name,comment,target_item_type,"
+                            "target_item_id,applied_to_ledger,applied_at,created_at"
+                        ),
+                        "order": "created_at.asc",
+                    },
+                )
+                resp_rows_res.raise_for_status()
+                responses = [_row_to_owner_response(r) for r in (resp_rows_res.json() or [])]
+        except (ProjectForbiddenError, ProjectNotFoundError, ReviewNotFoundError):
+            raise
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to revoke client review link."
+            ) from exc
+
+        return _row_to_owner_review_record(
+            rows[0],
+            current_project_version=project.version,
+            responses=responses,
+        )
+
+    def mark_review_response_applied(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+        response_id: str,
+    ) -> ClientReviewResponseItem:
+        # Enforce project ownership first
+        self.get_project(user, project_id)
+        now_iso = _utc_now_iso()
+        try:
+            with self._client() as client:
+                patch_resp = client.patch(
+                    f"{self.base_rest_url}/client_review_responses",
+                    headers=self._headers(user, prefer="return=representation"),
+                    params={
+                        "id": f"eq.{response_id}",
+                        "review_link_id": f"eq.{review_id}",
+                        "project_id": f"eq.{project_id}",
+                    },
+                    json={"applied_to_ledger": True, "applied_at": now_iso},
+                )
+                if patch_resp.status_code in (401, 403):
+                    raise ProjectForbiddenError("Permission denied updating response state.")
+                patch_resp.raise_for_status()
+                rows = patch_resp.json() or []
+                if not rows:
+                    raise ReviewNotFoundError("Client review response was not found.")
+                return _row_to_owner_response(rows[0])
+        except (ProjectForbiddenError, ProjectNotFoundError, ReviewNotFoundError):
+            raise
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to update review response tracking."
+            ) from exc
+
+    def get_public_review(self, token_hash: str) -> PublicReviewInspectResponse:
+        try:
+            with self._client() as client:
+                resp = client.post(
+                    f"{self.base_rest_url}/rpc/get_public_client_review",
+                    headers=self._public_rpc_headers(),
+                    json={"p_token_hash": token_hash},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to load public review session."
+            ) from exc
+
+        if not isinstance(data, dict) or not data.get("ok"):
+            raise ReviewUnavailableError(
+                "This client review link is invalid, expired, or has been revoked."
+            )
+        return PublicReviewInspectResponse.model_validate(data)
+
+    def submit_public_review(
+        self, token_hash: str, payload: PublicReviewSubmitRequest
+    ) -> PublicReviewSubmitResponse:
+        try:
+            with self._client() as client:
+                resp = client.post(
+                    f"{self.base_rest_url}/rpc/submit_public_client_review",
+                    headers=self._public_rpc_headers(),
+                    json={
+                        "p_token_hash": token_hash,
+                        "p_response_type": payload.response_type,
+                        "p_client_display_name": payload.client_display_name,
+                        "p_comment": payload.comment,
+                        "p_target_item_type": payload.target_item_type,
+                        "p_target_item_id": payload.target_item_id,
+                        "p_submission_key": payload.submission_key,
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:
+            raise ProjectStoreUnavailableError(
+                "Unable to submit client review feedback."
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise ProjectStoreUnavailableError("Unexpected response from review storage.")
+        if not data.get("ok"):
+            code = str(data.get("code") or "REVIEW_UNAVAILABLE")
+            if code == "REVIEW_UNAVAILABLE":
+                raise ReviewUnavailableError(
+                    "This client review link is invalid, expired, or has been revoked."
+                )
+            if code == "IDEMPOTENCY_KEY_MISMATCH":
+                raise ReviewIdempotencyConflictError(
+                    "This submission key was already used for a different review response."
+                )
+            raise ReviewValidationError(
+                "Review submission is incomplete or targets an unknown item.",
+                code=code,
+            )
+        return PublicReviewSubmitResponse.model_validate(data)
+
 
 class InMemoryProjectStore(BaseProjectStore):
     """Thread-safe in-memory project store used exclusively by automated tests."""
@@ -459,6 +905,8 @@ class InMemoryProjectStore(BaseProjectStore):
         self._lock = threading.Lock()
         self._profiles: Dict[str, UserProfileResponse] = {}
         self._projects: Dict[str, Dict[str, Any]] = {}
+        self._review_links: Dict[str, Dict[str, Any]] = {}
+        self._review_responses: List[Dict[str, Any]] = []
 
     def ensure_profile(self, user: AuthenticatedUser) -> UserProfileResponse:
         with self._lock:
@@ -577,6 +1025,332 @@ class InMemoryProjectStore(BaseProjectStore):
             if existing["owner_id"] != user.user_id:
                 raise ProjectForbiddenError("You do not have access to this project.")
             del self._projects[project_id]
+            removed_link_ids = {
+                lid for lid, lrow in self._review_links.items() if lrow["project_id"] == project_id
+            }
+            for lid in removed_link_ids:
+                del self._review_links[lid]
+            self._review_responses = [
+                r for r in self._review_responses if r["review_link_id"] not in removed_link_ids
+            ]
+
+    def list_review_links(
+        self, user: AuthenticatedUser, project_id: str
+    ) -> ProjectReviewLinksListResponse:
+        project = self.get_project(user, project_id)
+        with self._lock:
+            link_rows = [
+                dict(row)
+                for row in self._review_links.values()
+                if row["project_id"] == project_id and row["owner_id"] == user.user_id
+            ]
+            resp_rows = [
+                dict(r) for r in self._review_responses if r["project_id"] == project_id
+            ]
+        link_rows.sort(key=lambda r: r["created_at"], reverse=True)
+        by_link: Dict[str, List[ClientReviewResponseItem]] = {}
+        for rrow in resp_rows:
+            item = _row_to_owner_response(rrow)
+            by_link.setdefault(item.review_link_id, []).append(item)
+        return ProjectReviewLinksListResponse(
+            project_id=project.id,
+            current_project_version=project.version,
+            review_links=[
+                _row_to_owner_review_record(
+                    row,
+                    current_project_version=project.version,
+                    responses=by_link.get(row["id"], []),
+                )
+                for row in link_rows
+            ],
+        )
+
+    def create_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        payload: CreateReviewLinkRequest,
+    ) -> CreateReviewLinkResponse:
+        project = self.get_project(user, project_id)
+        snapshot, snapshot_hash = build_allowlisted_review_snapshot(project, payload)
+        raw_token, token_hash = generate_review_token()
+        review_id = f"rev_{uuid.uuid4().hex[:16]}"
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(days=payload.expires_in_days)).isoformat()
+
+        row = {
+            "id": review_id,
+            "project_id": project.id,
+            "owner_id": user.user_id,
+            "token_hash": token_hash,
+            "snapshot_version": project.version,
+            "snapshot_hash": snapshot_hash,
+            "snapshot_payload": snapshot.model_dump(mode="json"),
+            "status": "pending",
+            "expires_at": expires_iso,
+            "revoked_at": None,
+            "replaced_by_id": None,
+            "latest_response_at": None,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        with self._lock:
+            if payload.revoke_existing_active:
+                for existing in self._review_links.values():
+                    if (
+                        existing["project_id"] == project.id
+                        and existing["owner_id"] == user.user_id
+                        and existing["revoked_at"] is None
+                    ):
+                        existing["revoked_at"] = now_iso
+                        existing["replaced_by_id"] = review_id
+                        existing["updated_at"] = now_iso
+            self._review_links[review_id] = row
+
+        record = _row_to_owner_review_record(
+            row,
+            current_project_version=project.version,
+            responses=[],
+        )
+        return CreateReviewLinkResponse(
+            review_link=record,
+            raw_token=raw_token,
+            share_fragment_path=f"/review#token={raw_token}",
+        )
+
+    def revoke_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+    ) -> OwnerReviewLinkRecord:
+        project = self.get_project(user, project_id)
+        now_iso = _utc_now_iso()
+        with self._lock:
+            row = self._review_links.get(review_id)
+            if row is None or row["project_id"] != project.id or row["owner_id"] != user.user_id:
+                raise ReviewNotFoundError(f"Review link '{review_id}' was not found.")
+            row["revoked_at"] = now_iso
+            row["updated_at"] = now_iso
+            responses = [
+                _row_to_owner_response(r)
+                for r in self._review_responses
+                if r["review_link_id"] == review_id
+            ]
+            row_copy = dict(row)
+        return _row_to_owner_review_record(
+            row_copy,
+            current_project_version=project.version,
+            responses=responses,
+        )
+
+    def mark_review_response_applied(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        review_id: str,
+        response_id: str,
+    ) -> ClientReviewResponseItem:
+        self.get_project(user, project_id)
+        now_iso = _utc_now_iso()
+        with self._lock:
+            target = next(
+                (
+                    r
+                    for r in self._review_responses
+                    if r["id"] == response_id
+                    and r["review_link_id"] == review_id
+                    and r["project_id"] == project_id
+                ),
+                None,
+            )
+            if target is None:
+                raise ReviewNotFoundError("Client review response was not found.")
+            target["applied_to_ledger"] = True
+            target["applied_at"] = now_iso
+            return _row_to_owner_response(dict(target))
+
+    def get_public_review(self, token_hash: str) -> PublicReviewInspectResponse:
+        now_dt = datetime.now(timezone.utc)
+        with self._lock:
+            row = next(
+                (r for r in self._review_links.values() if r["token_hash"] == token_hash),
+                None,
+            )
+            if (
+                row is None
+                or row["revoked_at"] is not None
+                or _parse_iso_utc(row["expires_at"]) <= now_dt
+            ):
+                raise ReviewUnavailableError(
+                    "This client review link is invalid, expired, or has been revoked."
+                )
+            proj = self._projects.get(row["project_id"])
+            latest_version = int(proj["version"]) if proj else int(row["snapshot_version"])
+            responses = [
+                PublicClientReviewResponseItem(
+                    id=r["id"],
+                    review_link_id=r["review_link_id"],
+                    snapshot_hash=r["snapshot_hash"],
+                    response_type=r["response_type"],
+                    client_display_name=r["client_display_name"],
+                    comment=r["comment"],
+                    target_item_type=r["target_item_type"],
+                    target_item_id=r["target_item_id"],
+                    created_at=r["created_at"],
+                )
+                for r in self._review_responses
+                if r["review_link_id"] == row["id"]
+            ]
+            return PublicReviewInspectResponse(
+                review_id=row["id"],
+                status=row["status"],
+                snapshot_version=int(row["snapshot_version"]),
+                snapshot_hash=row["snapshot_hash"],
+                snapshot_is_latest=(latest_version == int(row["snapshot_version"])),
+                expires_at=row["expires_at"],
+                created_at=row["created_at"],
+                latest_response_at=row["latest_response_at"],
+                snapshot_payload=ClientReviewSnapshotPayload.model_validate(
+                    row["snapshot_payload"]
+                ),
+                responses=responses,
+            )
+
+    def submit_public_review(
+        self, token_hash: str, payload: PublicReviewSubmitRequest
+    ) -> PublicReviewSubmitResponse:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        clean_name = payload.client_display_name.strip()[:100]
+        clean_comment = payload.comment.strip()[:4000]
+        target_type = payload.target_item_type
+        target_id = (payload.target_item_id or "").strip()[:120] or None
+        sub_key = (payload.submission_key or "").strip()[:120] or None
+
+        if payload.response_type in ("request_changes", "comment") and len(clean_comment) < 3:
+            raise ReviewValidationError(
+                "Please provide a meaningful written comment or change explanation (at least 3 characters).",
+                code="COMMENT_REQUIRED",
+            )
+
+        with self._lock:
+            row = next(
+                (r for r in self._review_links.values() if r["token_hash"] == token_hash),
+                None,
+            )
+            if (
+                row is None
+                or row["revoked_at"] is not None
+                or _parse_iso_utc(row["expires_at"]) <= now_dt
+            ):
+                raise ReviewUnavailableError(
+                    "This client review link is invalid, expired, or has been revoked."
+                )
+
+            snap = row["snapshot_payload"]
+            if target_type == "overall":
+                target_id = None
+            else:
+                if not target_id:
+                    raise ReviewValidationError(
+                        "Target item identifier is required for item-specific feedback.",
+                        code="INVALID_TARGET_ITEM",
+                    )
+                bucket_key = {
+                    "requirement": "requirements",
+                    "deliverable": "deliverables",
+                    "decision": "decisions_for_review",
+                }[target_type]
+                valid_ids = {str(item.get("id")) for item in snap.get(bucket_key, [])}
+                if target_id not in valid_ids:
+                    raise ReviewValidationError(
+                        "Target item is not part of this shared review snapshot.",
+                        code="INVALID_TARGET_ITEM",
+                    )
+
+            if sub_key:
+                dup = next(
+                    (
+                        r
+                        for r in self._review_responses
+                        if r["review_link_id"] == row["id"]
+                        and r.get("submission_key") == sub_key
+                    ),
+                    None,
+                )
+                if dup is not None:
+                    if (
+                        dup["response_type"] != payload.response_type
+                        or dup["client_display_name"] != clean_name
+                        or dup["comment"] != clean_comment
+                        or dup["target_item_type"] != target_type
+                        or (dup["target_item_id"] or "") != (target_id or "")
+                    ):
+                        raise ReviewIdempotencyConflictError(
+                            "This submission key was already used for a different review response."
+                        )
+                    return PublicReviewSubmitResponse(
+                        ok=True,
+                        duplicate=True,
+                        review_status=row["status"],
+                        response=PublicClientReviewResponseItem(
+                            id=dup["id"],
+                            review_link_id=dup["review_link_id"],
+                            snapshot_hash=dup["snapshot_hash"],
+                            response_type=dup["response_type"],
+                            client_display_name=dup["client_display_name"],
+                            comment=dup["comment"],
+                            target_item_type=dup["target_item_type"],
+                            target_item_id=dup["target_item_id"],
+                            created_at=dup["created_at"],
+                        ),
+                    )
+
+            new_id = f"resp_{uuid.uuid4().hex}"
+            new_resp = {
+                "id": new_id,
+                "review_link_id": row["id"],
+                "project_id": row["project_id"],
+                "snapshot_hash": row["snapshot_hash"],
+                "response_type": payload.response_type,
+                "client_display_name": clean_name,
+                "comment": clean_comment,
+                "target_item_type": target_type,
+                "target_item_id": target_id,
+                "submission_key": sub_key,
+                "applied_to_ledger": False,
+                "applied_at": None,
+                "created_at": now_iso,
+            }
+            self._review_responses.append(new_resp)
+
+            if payload.response_type == "approve_scope":
+                row["status"] = "approved"
+            elif payload.response_type == "request_changes":
+                row["status"] = "changes_requested"
+            elif row["status"] == "pending":
+                row["status"] = "commented"
+            row["latest_response_at"] = now_iso
+            row["updated_at"] = now_iso
+
+            return PublicReviewSubmitResponse(
+                ok=True,
+                duplicate=False,
+                review_status=row["status"],
+                response=PublicClientReviewResponseItem(
+                    id=new_resp["id"],
+                    review_link_id=new_resp["review_link_id"],
+                    snapshot_hash=new_resp["snapshot_hash"],
+                    response_type=new_resp["response_type"],
+                    client_display_name=new_resp["client_display_name"],
+                    comment=new_resp["comment"],
+                    target_item_type=new_resp["target_item_type"],
+                    target_item_id=new_resp["target_item_id"],
+                    created_at=new_resp["created_at"],
+                ),
+            )
 
     def migrate_projects(
         self,

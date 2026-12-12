@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -6,6 +7,10 @@ import { PGlite } from "@electric-sql/pglite";
 const MIGRATION_PATH = path.resolve(
   __dirname,
   "../../supabase/migrations/001_init_profiles_and_projects.sql"
+);
+const MIGRATION_002_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/002_client_review_links.sql"
 );
 
 const USER_A_ID = "11111111-1111-4111-8111-111111111111";
@@ -56,7 +61,9 @@ async function setupSupabasePostgresMock(): Promise<PGlite> {
   `);
 
   const migrationSql = readFileSync(MIGRATION_PATH, "utf-8");
+  const migration002Sql = readFileSync(MIGRATION_002_PATH, "utf-8");
   await db.exec(migrationSql);
+  await db.exec(migration002Sql);
   return db;
 }
 
@@ -317,6 +324,229 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
 
   it("can be applied cleanly twice without duplicate object errors", async () => {
     const migrationSql = readFileSync(MIGRATION_PATH, "utf-8");
+    const migration002Sql = readFileSync(MIGRATION_002_PATH, "utf-8");
     await expect(db.exec(migrationSql)).resolves.toBeDefined();
+    await expect(db.exec(migration002Sql)).resolves.toBeDefined();
+  });
+
+  it("enforces zero anon/service_role grants, strict owner RLS, and narrow capability RPC rules on client_review_links", async () => {
+    // 1. Verify least-privilege grants on 002 tables
+    for (const [tableName, expectedAuthPrivs] of [
+      ["client_review_links", ["DELETE", "INSERT", "SELECT", "UPDATE"]],
+      ["client_review_responses", ["SELECT", "UPDATE"]],
+    ] as const) {
+      const privs = await db.query<{ grantee: string; privilege_type: string }>(`
+        select grantee, privilege_type
+        from information_schema.table_privileges
+        where table_schema = 'public'
+          and table_name = '${tableName}'
+          and grantee in ('PUBLIC', 'anon', 'authenticated', 'service_role')
+        order by grantee, privilege_type;
+      `);
+      expect(privs.rows.filter((r) => r.grantee === "anon")).toEqual([]);
+      expect(privs.rows.filter((r) => r.grantee === "service_role")).toEqual([]);
+      expect(
+        privs.rows
+          .filter((r) => r.grantee === "authenticated")
+          .map((r) => r.privilege_type)
+          .sort()
+      ).toEqual([...expectedAuthPrivs]);
+    }
+
+    // Seed Auth Users + Owner Project
+    await db.exec(`
+      insert into auth.users (id, email) values
+        ('${USER_A_ID}', 'alice@example.com'),
+        ('${USER_B_ID}', 'bob@example.com');
+    `);
+    const snapshotPayload = {
+      project_title: "Alice Shared Scope",
+      project_type: "SaaS",
+      review_instructions: "Review items below.",
+      project_overview: "Overview",
+      project_objectives: ["Launch v1"],
+      requirements: [{ id: "REQ-001", title: "SSO", description: "SAML login", category: "security", status: "CONFIRMED", evidence_quote: "SAML login" }],
+      deliverables: [{ id: "DEL-001", title: "SSO Setup", status_label: "Confirmed", confirmed: true, estimated_hours: null }],
+      decisions_for_review: [{ id: "DEC-001", title: "IdP choice", category: "Auth", status: "Awaiting Client", clarification_question: "Okta or Azure AD?", decision_summary: "Pick IdP", client_response: "" }],
+      constraints_and_deadlines: [],
+      responsibilities: [],
+    };
+    const snapshotHash = createHash("sha256").update(JSON.stringify(snapshotPayload)).digest("hex");
+    const rawToken = "test_256bit_secret_capability_token_value_123456";
+    const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      await tx.exec(`
+        insert into public.projects (id, owner_id, project_name, project_type, snippet, version, readiness_score, state)
+        values ('proj-rev-1', '${USER_A_ID}', 'Alice Shared Scope', 'SaaS', 'Spec', 1, 72, '{"analysis":{"analysis_id":"proj-rev-1"}}'::jsonb);
+      `);
+      await tx.query(
+        `insert into public.client_review_links (id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, status, expires_at)
+         values ('rev-1', 'proj-rev-1', '${USER_A_ID}', $1, 1, $2, $3::jsonb, 'pending', now() + interval '14 days')`,
+        [tokenHash, snapshotHash, JSON.stringify(snapshotPayload)]
+      );
+    });
+
+    // 2. Anon is blocked from direct table SELECT/INSERT/UPDATE
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec("set local role anon;");
+        await tx.query("select * from public.client_review_links;");
+      })
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec("set local role anon;");
+        await tx.query("select * from public.client_review_responses;");
+      })
+    ).rejects.toThrow(/permission denied/i);
+
+    // 3. Cross-user isolation: User B cannot read or spoof links on User A's project
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_B_ID}', true); set local role authenticated;`
+      );
+      const bobLinks = await tx.query("select * from public.client_review_links;");
+      expect(bobLinks.rows).toEqual([]);
+    });
+
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec(
+          `select set_config('request.jwt.claim.sub', '${USER_B_ID}', true); set local role authenticated;`
+        );
+        await tx.query(
+          `insert into public.client_review_links (id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, status, expires_at)
+           values ('rev-spoof', 'proj-rev-1', '${USER_B_ID}', '${"b".repeat(64)}', 1, '${"c".repeat(64)}', '{}'::jsonb, 'pending', now() + interval '7 days')`
+        );
+      })
+    ).rejects.toThrow(/row-level security policy/i);
+
+    // 4. Anon RPC behavior: anti-enumeration, target check, comment requirement, idempotency
+    await db.transaction(async (tx) => {
+      await tx.exec("set local role anon;");
+
+      // Wrong / short token -> identical generic REVIEW_UNAVAILABLE
+      const badLookup = await tx.query<{ get_public_client_review: { ok: boolean; code: string } }>(
+        `select public.get_public_client_review($1)`,
+        ["not-a-hash"]
+      );
+      expect(badLookup.rows[0].get_public_client_review).toEqual({
+        ok: false,
+        code: "REVIEW_UNAVAILABLE",
+      });
+
+      const validLookup = await tx.query<{
+        get_public_client_review: { ok: boolean; review_id: string; snapshot_version: number; snapshot_is_latest: boolean; token_hash?: string };
+      }>(`select public.get_public_client_review($1)`, [tokenHash]);
+      expect(validLookup.rows[0].get_public_client_review.ok).toBe(true);
+      expect(validLookup.rows[0].get_public_client_review.review_id).toBe("rev-1");
+      expect(validLookup.rows[0].get_public_client_review.token_hash).toBeUndefined();
+
+      // Reject forged target item not in snapshot_payload
+      const forgedTarget = await tx.query<{ submit_public_client_review: { ok: boolean; code: string } }>(
+        `select public.submit_public_client_review($1, 'comment', 'Client', 'Ok with item', 'decision', 'DEC-FORGED', 'sub_1')`,
+        [tokenHash]
+      );
+      expect(forgedTarget.rows[0].submit_public_client_review).toEqual({
+        ok: false,
+        code: "INVALID_TARGET_ITEM",
+      });
+
+      // Valid submission + idempotent duplicate replay
+      const firstSub = await tx.query<{ submit_public_client_review: { ok: boolean; duplicate: boolean; review_status: string } }>(
+        `select public.submit_public_client_review($1, 'comment', 'Priya', 'Okta SSO approved', 'decision', 'DEC-001', 'sub_idem_1')`,
+        [tokenHash]
+      );
+      expect(firstSub.rows[0].submit_public_client_review.ok).toBe(true);
+      expect(firstSub.rows[0].submit_public_client_review.duplicate).toBe(false);
+      expect(firstSub.rows[0].submit_public_client_review.review_status).toBe("commented");
+
+      const retrySub = await tx.query<{ submit_public_client_review: { ok: boolean; duplicate: boolean } }>(
+        `select public.submit_public_client_review($1, 'comment', 'Priya', 'Okta SSO approved', 'decision', 'DEC-001', 'sub_idem_1')`,
+        [tokenHash]
+      );
+      expect(retrySub.rows[0].submit_public_client_review.ok).toBe(true);
+      expect(retrySub.rows[0].submit_public_client_review.duplicate).toBe(true);
+
+      // Altered replay under SAME submission_key MUST be rejected (not silently accept duplicate!)
+      const alteredReplay = await tx.query<{ submit_public_client_review: { ok: boolean; code: string } }>(
+        `select public.submit_public_client_review($1, 'request_changes', 'Priya', 'Changed to Azure AD!', 'decision', 'DEC-001', 'sub_idem_1')`,
+        [tokenHash]
+      );
+      expect(alteredReplay.rows[0].submit_public_client_review).toEqual({
+        ok: false,
+        code: "IDEMPOTENCY_KEY_MISMATCH",
+      });
+    });
+
+    // Inspect actual PostgreSQL function metadata, ownership, SECURITY DEFINER config, search_path, and privileges
+    const fnMeta = await db.query<{
+      proname: string;
+      owner_name: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      pub_exec: boolean;
+      anon_exec: boolean;
+      auth_exec: boolean;
+    }>(`
+      select
+        p.proname,
+        pg_get_userbyid(p.proowner) as owner_name,
+        p.prosecdef,
+        p.proconfig,
+        has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+        has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname in ('get_public_client_review', 'submit_public_client_review')
+      order by p.proname;
+    `);
+    expect(fnMeta.rows).toHaveLength(2);
+    for (const fn of fnMeta.rows) {
+      expect(fn.owner_name).toBeTruthy();
+      expect(fn.prosecdef).toBe(true);
+      expect(fn.proconfig).toEqual(['search_path=""']);
+      expect(fn.pub_exec).toBe(false);
+      expect(fn.anon_exec).toBe(true);
+      expect(fn.auth_exec).toBe(true);
+    }
+
+    // Bob cannot update Alice's client_review_responses under FORCE RLS
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_B_ID}', true); set local role authenticated;`
+      );
+      const bobUpdate = await tx.query(
+        `update public.client_review_responses set applied_to_ledger = true returning id;`
+      );
+      expect(bobUpdate.rows).toEqual([]);
+    });
+
+    // 5. Revocation immediately causes public RPCs to return REVIEW_UNAVAILABLE
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      await tx.exec(`update public.client_review_links set revoked_at = now() where id = 'rev-1';`);
+    });
+
+    await db.transaction(async (tx) => {
+      await tx.exec("set local role anon;");
+      const afterRevoke = await tx.query<{ get_public_client_review: { ok: boolean; code: string } }>(
+        `select public.get_public_client_review($1)`,
+        [tokenHash]
+      );
+      expect(afterRevoke.rows[0].get_public_client_review).toEqual({
+        ok: false,
+        code: "REVIEW_UNAVAILABLE",
+      });
+    });
   });
 });

@@ -29,11 +29,12 @@ BriefReady uses **Supabase Auth + Supabase PostgreSQL (Row Level Security)** for
 
 ## 2. Apply the Database Schema, Explicit Privileges & RLS Policies
 
-Open **SQL Editor** in the Supabase Dashboard and run the full contents of:
+Open **SQL Editor** in the Supabase Dashboard and run these versioned migrations in exact order:
 
-[`supabase/migrations/001_init_profiles_and_projects.sql`](../supabase/migrations/001_init_profiles_and_projects.sql)
+1. [`supabase/migrations/001_init_profiles_and_projects.sql`](../supabase/migrations/001_init_profiles_and_projects.sql)
+2. [`supabase/migrations/002_client_review_links.sql`](../supabase/migrations/002_client_review_links.sql)
 
-This migration configures **both** Supabase Data API security layers safely in one idempotent script:
+Migration `001` configures **both** Supabase Data API security layers safely in one idempotent script:
 - **Explicit Schema & Table Privileges (`GRANT`/`REVOKE`):**
   - Preserves Supabase's existing `public` schema permissions while explicitly ensuring `USAGE` on schema `public` is granted to `authenticated`.
   - Revokes all table privileges from `PUBLIC`, `anon`, `authenticated`, and `service_role` on `public.profiles` and `public.projects` first (ensuring zero anonymous or direct `service_role` table access).
@@ -45,6 +46,12 @@ This migration configures **both** Supabase Data API security layers safely in o
   - `public.projects` with `owner_id`, `version` optimistic concurrency counter, relational summary columns (`readiness_score`, `unresolved_decisions`, `is_example`, etc.), validated `state jsonb`, covering indexes, and `FORCE ROW LEVEL SECURITY` (`(select auth.uid()) = owner_id`).
 
 Verify both tables appear under **Table Editor** with **RLS Enabled** and inspect privileges via SQL Editor (`information_schema.table_privileges`) if needed.
+
+Migration `002_client_review_links.sql` adds **Client Review Links & Persistent Cloud Collaboration** cleanly without adding any `service_role` secret key:
+- Creates `public.client_review_links` (SHA-256 `token_hash` regex check, `snapshot_version`, SHA-256 `snapshot_hash`, strictly allowlisted `snapshot_payload jsonb`, status, expiry, revocation) and `public.client_review_responses` (append-only client submissions with idempotency `submission_key`).
+- Revokes all table privileges from `PUBLIC`, `anon`, `authenticated`, and `service_role` on both tables; grants `SELECT, INSERT, UPDATE, DELETE` on `client_review_links` and `SELECT, UPDATE` on `client_review_responses` to `authenticated` under `FORCE ROW LEVEL SECURITY` (`(select auth.uid()) = owner_id`). **`anon` and `service_role` have zero direct table privileges.**
+- Exposes only two restricted `SECURITY DEFINER` RPCs (`public.get_public_client_review` and `public.submit_public_client_review`) with `set search_path = ''`, qualified table references, zero dynamic SQL, SHA-256 `token_hash` + expiry/revocation checks, and snapshot target validation. `EXECUTE` is revoked from `PUBLIC` and granted solely to `anon, authenticated`.
+- **Production environment variables:** Zero new Vercel or Render secrets or environment variables are required beyond your existing `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY` / `NEXT_PUBLIC_SUPABASE_*` setup (backend optional defaults `PUBLIC_REVIEW_READS_PER_MINUTE=30` and `PUBLIC_REVIEW_WRITES_PER_MINUTE=10` apply automatically).
 
 ---
 
@@ -109,3 +116,7 @@ Once you configure live Supabase credentials locally or in production:
 4. Open `/brief`, edit text and toggle checklist items, reload browser (`F5`), and verify changes persist from PostgreSQL.
 5. Sign in with a second account in an incognito window and verify Project A is invisible (`GET /api/projects` returns `[]` and direct `GET /api/projects/<id-from-user-a>` returns `403`/`404`).
 6. If prior `localStorage` projects exist on the device, verify the **Import Browser-Local Projects** panel imports them cleanly into the signed-in account and skips duplicates on retry.
+7. Run migration `002_client_review_links.sql` in Supabase SQL Editor, open a saved cloud project -> Stage 5 (**Deliver**) -> click **Share for review** -> **Create Review Link**, open `/review#token=...` in a private/logged-out browser, submit **Approve Scope** or a targeted decision comment, and confirm feedback persists cross-device without auto-confirming unrelated Decision Ledger items.
+
+> [!NOTE]
+> Automated test runs (`pytest` `66`, `vitest` `49`, `playwright` `8`, `PGlite` PostgreSQL security suite) verify all review-link flows, privileges, and RPC guards locally using offline stores and embedded PostgreSQL; live Supabase execution of `002_client_review_links.sql` happens only when you run Step 2 above against your Supabase project.

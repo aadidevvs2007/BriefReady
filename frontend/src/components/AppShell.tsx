@@ -19,7 +19,12 @@ const WORKSPACE_ROUTES = new Set([
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const isPublicReview = Boolean(pathname?.startsWith("/review"));
   const inWorkspace = pathname ? WORKSPACE_ROUTES.has(pathname) : false;
+
+  if (isPublicReview) {
+    return <StartupGate>{children}</StartupGate>;
+  }
 
   return (
     <StartupGate>

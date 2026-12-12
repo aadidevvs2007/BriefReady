@@ -590,3 +590,145 @@ export type CloudSyncStatus =
   | "offline"
   | "error"
   | "conflict";
+
+export type ReviewLinkStoredStatus =
+  | "pending"
+  | "approved"
+  | "changes_requested"
+  | "commented";
+
+export type ReviewLinkEffectiveStatus =
+  | ReviewLinkStoredStatus
+  | "expired"
+  | "revoked";
+
+export type ReviewResponseType = "approve_scope" | "request_changes" | "comment";
+export type ReviewTargetType = "overall" | "requirement" | "deliverable" | "decision";
+
+export interface ReviewRequirementSnapshot {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  status: ClassificationStatus;
+  evidence_quote?: string | null;
+}
+
+export interface ReviewDeliverableSnapshot {
+  id: string;
+  title: string;
+  status_label: string;
+  confirmed: boolean;
+  estimated_hours?: number | null;
+}
+
+export interface ReviewDecisionSnapshot {
+  id: string;
+  title: string;
+  category: string;
+  status: DecisionStatus;
+  clarification_question: string;
+  decision_summary: string;
+  client_response: string;
+}
+
+export interface ClientReviewSnapshotPayload {
+  project_title: string;
+  project_type: string;
+  review_instructions: string;
+  project_overview: string;
+  project_objectives: string[];
+  requirements: ReviewRequirementSnapshot[];
+  deliverables: ReviewDeliverableSnapshot[];
+  decisions_for_review: ReviewDecisionSnapshot[];
+  constraints_and_deadlines: string[];
+  responsibilities: string[];
+}
+
+export interface CreateReviewLinkRequest {
+  expires_in_days?: number;
+  review_instructions?: string;
+  included_requirement_ids?: string[] | null;
+  included_deliverable_ids?: string[] | null;
+  included_decision_ids?: string[] | null;
+  include_effort_estimates?: boolean;
+  revoke_existing_active?: boolean;
+}
+
+export interface PublicClientReviewResponseItem {
+  id: string;
+  review_link_id: string;
+  snapshot_hash: string;
+  response_type: ReviewResponseType;
+  client_display_name: string;
+  comment: string;
+  target_item_type: ReviewTargetType;
+  target_item_id: string | null;
+  created_at: string;
+}
+
+export interface ClientReviewResponseItem extends PublicClientReviewResponseItem {
+  applied_to_ledger: boolean;
+  applied_at: string | null;
+}
+
+export interface OwnerReviewLinkRecord {
+  id: string;
+  project_id: string;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_is_latest: boolean;
+  status: ReviewLinkStoredStatus;
+  effective_status: ReviewLinkEffectiveStatus;
+  expires_at: string;
+  revoked_at: string | null;
+  replaced_by_id: string | null;
+  latest_response_at: string | null;
+  created_at: string;
+  updated_at: string;
+  snapshot_payload: ClientReviewSnapshotPayload;
+  responses: ClientReviewResponseItem[];
+}
+
+export interface CreateReviewLinkResponse {
+  review_link: OwnerReviewLinkRecord;
+  raw_token: string;
+  share_fragment_path: string;
+}
+
+export interface ProjectReviewLinksListResponse {
+  project_id: string;
+  current_project_version: number;
+  review_links: OwnerReviewLinkRecord[];
+}
+
+export interface PublicReviewInspectResponse {
+  review_id: string;
+  status: ReviewLinkStoredStatus;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_is_latest: boolean;
+  expires_at: string;
+  created_at: string;
+  latest_response_at: string | null;
+  snapshot_payload: ClientReviewSnapshotPayload;
+  responses: PublicClientReviewResponseItem[];
+}
+
+export interface PublicReviewSubmitRequest {
+  token: string;
+  response_type: ReviewResponseType;
+  client_display_name?: string;
+  comment?: string;
+  target_item_type?: ReviewTargetType;
+  target_item_id?: string | null;
+  submission_key?: string | null;
+  turnstile_token?: string | null;
+}
+
+export interface PublicReviewSubmitResponse {
+  ok: boolean;
+  duplicate: boolean;
+  review_status: ReviewLinkStoredStatus;
+  response: PublicClientReviewResponseItem;
+}

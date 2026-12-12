@@ -168,6 +168,12 @@ interface AnalysisContextValue {
     decisionId: string,
     revisedClientResponse: string
   ) => Promise<{ ok: boolean; error: string | null }>;
+  applyClientReviewResponseToDecision: (params: {
+    decisionId: string;
+    clientResponseText: string;
+    snapshotHash: string;
+    responseId: string;
+  }) => Promise<{ ok: boolean; error: string | null }>;
   selectedDecisionId: string | null;
   setSelectedDecisionId: (decisionId: string | null) => void;
   updateDecisionEntry: (
@@ -1758,6 +1764,96 @@ export function AnalysisProvider({
     ]
   );
 
+  const applyClientReviewResponseToDecision = useCallback(
+    async (params: {
+      decisionId: string;
+      clientResponseText: string;
+      snapshotHash: string;
+      responseId: string;
+    }): Promise<{ ok: boolean; error: string | null }> => {
+      if (!analysis) {
+        return { ok: false, error: "No active project analysis." };
+      }
+      const target = decisionLedger.find((d) => d.id === params.decisionId);
+      if (!target) {
+        return { ok: false, error: `Decision ${params.decisionId} was not found.` };
+      }
+      const trimmed = params.clientResponseText.trim();
+      if (!trimmed) {
+        return {
+          ok: false,
+          error: "Client response text cannot be empty when confirming a decision.",
+        };
+      }
+      if (target.needsReapproval) {
+        return recordDecisionClientReapproval(params.decisionId, trimmed);
+      }
+
+      const shortHash = params.snapshotHash.slice(0, 8);
+      const provenanceLine = `Confirmed via Client Review #${shortHash} (${params.responseId}).`;
+      const nextNotes = target.notes.trim()
+        ? `${target.notes.trim()}\n${provenanceLine}`
+        : provenanceLine;
+      const applied = applyDecisionEntryUpdate(
+        target,
+        {
+          status: "Confirmed",
+          clientResponse: trimmed,
+          notes: nextNotes,
+        },
+        "client_confirmation"
+      );
+      if (applied.error) {
+        return { ok: false, error: applied.error };
+      }
+
+      const nextLedger = decisionLedger.map((d) =>
+        d.id === params.decisionId ? applied.updated : d
+      );
+      cloudDirtyRef.current = true;
+      setDecisionLedger(nextLedger);
+
+      let nextResponses = clarificationResponses;
+      if (target.linkedQuestionId) {
+        const qid = target.linkedQuestionId;
+        const prevResp = clarificationResponses[qid] ?? {
+          developerNote: "",
+          selectedSuggestion: "",
+          clientResponseDraft: "",
+          confirmedByClient: false,
+          confirmedResponse: "",
+          confirmedAt: null,
+        };
+        nextResponses = {
+          ...clarificationResponses,
+          [qid]: {
+            ...prevResp,
+            clientResponseDraft: trimmed,
+            confirmedByClient: true,
+            confirmedResponse: trimmed,
+            confirmedAt: applied.updated.confirmedAt,
+          },
+        };
+        setClarificationResponses(nextResponses);
+      }
+
+      const updatedAnalysis: AnalysisResponse = {
+        ...analysis,
+        counts: localComputeCounts(analysis.requirements, analysis, nextLedger),
+      };
+      setAnalysis(updatedAnalysis);
+      await syncRebuiltBrief(updatedAnalysis, nextResponses, nextLedger);
+      return { ok: true, error: null };
+    },
+    [
+      analysis,
+      clarificationResponses,
+      decisionLedger,
+      recordDecisionClientReapproval,
+      syncRebuiltBrief,
+    ]
+  );
+
   const applyScopeChange = useCallback(
     async (
       preview: ScopeChangeImpactPreview
@@ -2298,6 +2394,7 @@ export function AnalysisProvider({
       applyScopeChange,
       acknowledgeDecisionReapprovalReview,
       recordDecisionClientReapproval,
+      applyClientReviewResponseToDecision,
       selectedDecisionId,
       setSelectedDecisionId,
       updateDecisionEntry,
@@ -2396,6 +2493,7 @@ export function AnalysisProvider({
       applyScopeChange,
       acknowledgeDecisionReapprovalReview,
       recordDecisionClientReapproval,
+      applyClientReviewResponseToDecision,
       selectedDecisionId,
       updateDecisionEntry,
       addDecisionEntry,

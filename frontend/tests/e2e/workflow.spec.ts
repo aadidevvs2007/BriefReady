@@ -793,4 +793,260 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("enforces local-only share guard in Deliver stage and renders Client Review Portal via #token hash across desktop, tablet, and mobile", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const liveGeminiCalls: string[] = [];
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const validToken = "e2e_client_review_256bit_capability_token_0123456789";
+    const storedResponses: Array<{
+      id: string;
+      review_link_id: string;
+      snapshot_hash: string;
+      response_type: "approve_scope" | "request_changes" | "comment";
+      client_display_name: string;
+      comment: string;
+      target_item_type: "overall" | "requirement" | "deliverable" | "decision";
+      target_item_id: string | null;
+      created_at: string;
+    }> = [];
+    let reviewStatus: "pending" | "approved" | "changes_requested" | "commented" =
+      "pending";
+
+    await page.route("**/api/analyze", (route) => {
+      liveGeminiCalls.push(route.request().url());
+      return route.abort();
+    });
+
+    await page.route("**/api/public/reviews/inspect", async (route) => {
+      const body = route.request().postDataJSON() as { token?: string };
+      if (body?.token !== validToken) {
+        return route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: {
+              code: "REVIEW_UNAVAILABLE",
+              message:
+                "This client review link is invalid, expired, or has been revoked.",
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          review_id: "rev_e2e_1",
+          status: reviewStatus,
+          snapshot_version: 1,
+          snapshot_hash: "c".repeat(64),
+          snapshot_is_latest: false,
+          expires_at: "2026-12-30T00:00:00Z",
+          created_at: "2026-12-12T09:00:00Z",
+          latest_response_at:
+            storedResponses[storedResponses.length - 1]?.created_at ?? null,
+          snapshot_payload: {
+            project_title: "E-Commerce Booking Revamp",
+            project_type: "Web Portal",
+            review_instructions:
+              "Please confirm checkout scope and answer DEC-001 before sprint kickoff.",
+            project_overview:
+              "Client-facing booking and deposit checkout revamp without internal freelancer notes.",
+            project_objectives: [
+              "Enable Stripe deposit payments",
+              "Mobile-responsive booking flow",
+            ],
+            requirements: [
+              {
+                id: "REQ-001",
+                title: "Stripe Deposit Checkout",
+                description: "Accept 25% deposits at booking time.",
+                category: "functional",
+                status: "CONFIRMED",
+                evidence_quote: "Stripe deposit checkout",
+              },
+            ],
+            deliverables: [
+              {
+                id: "DEL-001",
+                title: "Stripe Checkout Integration",
+                status_label: "Confirmed",
+                confirmed: true,
+                estimated_hours: null,
+              },
+            ],
+            decisions_for_review: [
+              {
+                id: "DEC-001",
+                title: "Refund Cancellation Window",
+                category: "Payments",
+                status: "Awaiting Client",
+                clarification_question:
+                  "Confirm 24-hour or 48-hour full refund notice?",
+                decision_summary: "Awaiting client confirmation on notice window.",
+                client_response: "",
+              },
+            ],
+            constraints_and_deadlines: [],
+            responsibilities: [],
+          },
+          responses: storedResponses,
+        }),
+      });
+    });
+
+    await page.route("**/api/public/reviews/respond", async (route) => {
+      const body = route.request().postDataJSON() as {
+        token?: string;
+        response_type: "approve_scope" | "request_changes" | "comment";
+        client_display_name?: string;
+        comment?: string;
+        target_item_type?: "overall" | "requirement" | "deliverable" | "decision";
+        target_item_id?: string | null;
+      };
+      if (body?.token !== validToken) {
+        return route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: { code: "REVIEW_UNAVAILABLE", message: "Link unavailable." },
+          }),
+        });
+      }
+      const created = {
+        id: `resp_e2e_${storedResponses.length + 1}`,
+        review_link_id: "rev_e2e_1",
+        snapshot_hash: "c".repeat(64),
+        response_type: body.response_type,
+        client_display_name: body.client_display_name ?? "",
+        comment: body.comment ?? "",
+        target_item_type: body.target_item_type ?? "overall",
+        target_item_id: body.target_item_id ?? null,
+        created_at: "2026-12-12T11:30:00Z",
+      };
+      storedResponses.push(created);
+      reviewStatus =
+        body.response_type === "approve_scope"
+          ? "approved"
+          : body.response_type === "request_changes"
+          ? "changes_requested"
+          : reviewStatus === "pending"
+          ? "commented"
+          : reviewStatus;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          duplicate: false,
+          review_status: reviewStatus,
+          response: created,
+        }),
+      });
+    });
+
+    // 1. Local project -> Deliver -> Share for review blocks issuing fake links cleanly
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace");
+    await page.getByText(/1\. Vague E-Commerce Request/i).click();
+    await page
+      .getByRole("button", { name: /Run Illustrative Sample Demo/i })
+      .click();
+    await expect(page).toHaveURL(/\/dashboard/);
+
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: /Project Brief/i })
+      .click();
+    await expect(page).toHaveURL(/\/brief/);
+    await page.getByTestId("share-for-review-btn").click();
+    await expect(page.getByTestId("review-share-auth-required")).toBeVisible();
+
+    const screenshotDir = process.env.BRIEFREADY_SCREENSHOT_DIR;
+    if (screenshotDir) {
+      await page.screenshot({
+        path: `${screenshotDir}/01-brief-share-local-1280.png`,
+        fullPage: false,
+      });
+    }
+
+    // 2. Invalid/revoked review token renders generic unavailable view cleanly
+    await page.goto("/review#token=invalid_or_revoked_capability_token_000");
+    await expect(page.getByTestId("review-unavailable-card")).toBeVisible();
+    // Clear intentional HTTP 404 console message from Chromium before verifying clean portal usage
+    consoleErrors.length = 0;
+
+    // 3. Valid capability token opens Client Review Portal without freelancer sidebar/navbar
+    await page.goto(`/review#token=${validToken}`);
+    await expect(page.getByTestId("public-client-review-portal")).toBeVisible();
+    // Address bar & history scrubbed immediately after token extraction; never in localStorage
+    await expect.poll(() => page.url()).not.toContain("#token=");
+    const hasTokenInLocalStorage = await page.evaluate((tok) => {
+      return Object.values(window.localStorage).some((v) => v.includes(tok));
+    }, validToken);
+    expect(hasTokenInLocalStorage).toBe(false);
+    await expect(page.getByTestId("client-outdated-snapshot-alert")).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Primary" })).toHaveCount(0);
+
+    // Change Request validation requires written explanation
+    await page.getByTestId("review-choice-request_changes").click();
+    await page.getByTestId("submit-client-review-btn").click();
+    await expect(page.getByTestId("client-submit-error")).toContainText(
+      /explain what changes are needed/i
+    );
+
+    // Approve Scope cleanly & confirm receipt + reload persistence
+    await page.getByTestId("review-choice-approve_scope").click();
+    await page.getByLabel(/Your Name or Role/i).fill("Priya Nair");
+    await page
+      .getByLabel(/Optional Approval Note/i)
+      .fill("Confirmed checkout deposit scope.");
+    await page.getByTestId("submit-client-review-btn").click();
+
+    await expect(page.getByTestId("client-submit-receipt")).toBeVisible();
+    await expect(page.getByTestId("public-review-status-badge")).toContainText(
+      "Approved"
+    );
+
+    await page.reload();
+    await expect(page.getByTestId("public-review-response-history")).toContainText(
+      "Confirmed checkout deposit scope."
+    );
+
+    // Responsive check across Desktop (1440x900, 1280x800), Tablet (768x1024), Mobile (390x844)
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(150);
+      const hasOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth
+      );
+      expect(hasOverflow).toBe(false);
+      if (screenshotDir) {
+        await page.screenshot({
+          path: `${screenshotDir}/02-review-portal-${vp.width}x${vp.height}.png`,
+          fullPage: true,
+        });
+      }
+    }
+
+    expect(liveGeminiCalls).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

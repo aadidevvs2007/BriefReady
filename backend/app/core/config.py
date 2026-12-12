@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     supabase_jwks_ttl_seconds: int = 3600
     supabase_timeout_seconds: float = 8.0
     project_ops_per_minute: int = 120
+    public_review_reads_per_minute: int = 30
+    public_review_writes_per_minute: int = 10
 
     @field_validator("app_env", mode="before")
     @classmethod

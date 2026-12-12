@@ -66,7 +66,13 @@ BriefReady converts messy, ambiguous client project requests into verified requi
    - Supports **optimistic concurrency (`version`) conflict recovery**, per-user failed-save draft recovery, deterministic **Example Project creation (`POST /api/projects/example`, zero Gemini calls)**, and non-destructive idempotent **Local-to-Cloud migration (`POST /api/projects/migrate`)** for prior browser-local sessions.
    - *Offline Local Mode:* When Supabase environment variables are unset locally, BriefReady gracefully preserves browser-local sessions (`MAX_STORED_PROJECTS = 12`) without fake authentication. See [`docs/supabase-setup.md`](docs/supabase-setup.md) for live Supabase setup.
 
-9. **Multi-Layer Quota, Rate-Limit & Privacy Guardrails**
+9. **Client Review Portal & Persistent Cloud Collaboration (`/brief` Share Action + `/review`)**
+   - Inside Stage 5 (**Deliver**), authenticated cloud project owners can preview shared items, issue scoped 256-bit review links (`14`-day default expiry, revocable and replaceable at any time), and track persisted review statuses (`Pending Review`, `Approved`, `Changes Requested`, `Commented`, `Expired`, `Revoked`, plus `Outdated Snapshot` when edits occur later).
+   - Tokens are transmitted via URL fragments (`/review#token=...`) and verified via `POST /api/public/reviews/*` with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. Only SHA-256 `token_hash` values are persisted in PostgreSQL (`supabase/migrations/002_client_review_links.sql`), with zero `anon` direct table privileges.
+   - Unauthenticated clients can **Approve Scope**, **Request Changes** (written reason required), or **Comment / Ask a Question** against an allowlisted immutable snapshot without seeing internal notes, private risks, re-approval flags, or owner PII.
+   - Overall scope approval never auto-confirms Decision Ledger items; decision-targeted client feedback must be explicitly reviewed and recorded by the owner into the Decision Ledger.
+
+10. **Multi-Layer Quota, Rate-Limit & Privacy Guardrails**
    - Supports Turnstile verification, fixed-window client IP rate limiting, daily global Gemini quota limits, concurrent extraction caps, strict payload/Pydantic bounds, zero raw-prompt logging, and explicit Gemini Free Tier privacy disclosure before submission.
 
 ---
@@ -83,6 +89,8 @@ flowchart LR
     D --> E["/readiness\nWeighted 4-Dimension Meter"]
     D -->|Deterministic Rebuild| F["POST /api/brief/rebuild\n(Zero Gemini Calls)"]
     F --> G["/brief\nConflict Merge, Checklists & Export"]
+    G -->|Cloud Owner Share Link| H["/review#token=...\nAllowlisted Client Portal"]
+    H -->|Persisted Client Feedback| D
 ```
 
 ---
@@ -98,6 +106,7 @@ flowchart LR
 | Scope Risk & Readiness Engine (`/readiness`) | **No** (100% Deterministic Python & TypeScript) | Exact weight/cap parity (`ROUND_HALF_UP`) across backend and frontend |
 | Brief Rebuild (`POST /api/brief/rebuild`) & Merge Engine | **No** (100% Deterministic Python & TypeScript) | Reconstructs briefs, preserves manual edits, surfaces conflicts, merges checklists |
 | User Accounts, Cloud Project CRUD, Example Project & Migration | **No** (Supabase Auth / PostgreSQL RLS / Deterministic Fixture) | Zero Gemini calls; protected by caller JWT verification and RLS owner policies |
+| Client Review Links & Public Review Portal (`/review`) | **No** (SHA-256 Capability Hash / `SECURITY DEFINER` RPCs) | Zero Gemini calls; allowlisted immutable snapshot; rate-limited + Turnstile-protected |
 
 For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
@@ -107,7 +116,7 @@ For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
 - **Frontend:** Next.js 15 (`App Router`), React 19, TypeScript, Tailwind CSS, `@supabase/ssr`, `docx`, `unpdf`
 - **Backend:** FastAPI, Pydantic v2, Google Gen AI SDK (`google-genai`), Redis (`redis`), `PyJWT` (`cryptography`)
-- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security via `supabase/migrations/001_init_profiles_and_projects.sql`)
+- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security & scoped review RPCs via `supabase/migrations/001_init_profiles_and_projects.sql` and `002_client_review_links.sql`)
 - **Testing & CI:** Pytest, Vitest + React Testing Library, Playwright E2E, `tsc --noEmit`, `pip check`, GitHub Actions security & secret scanning
 
 ---
@@ -239,7 +248,9 @@ BriefReady/
 
 ## Known Limitations
 
-- **Client-Local Storage Only:** Workspace history (up to `12` recent projects), Decision Ledger states, manual brief edits, and checklist progress are stored solely in browser `localStorage`; there is no cross-device sync, cloud account storage, or multi-user collaboration backend.
+- **Cloud Storage Requires Supabase Configuration; Local Fallback Remains Device-Local:** When `SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_URL` are configured, project workspaces and Client Review Links persist cross-device in PostgreSQL under RLS; when left unconfigured in local development, projects remain browser-local (`localStorage` up to `12` projects) and cannot issue cloud review links.
+- **In-App Review Notification (No Built-In Email Delivery):** BriefReady persists client review statuses and feedback responses directly in PostgreSQL (`supabase/migrations/002_client_review_links.sql`) without sending transactional emails automatically; project owners copy and share generated review links manually and view updates in **Deliver (`Share for review`)**.
+- **Recorded Review Confirmation vs. E-Signature:** Client review approvals confirm the displayed snapshot hash for scoping collaboration and are not a legally binding electronic signature platform.
 - **Render Free-Tier Cold Starts:** After idle periods on the active Render Free Web Service (`https://briefready-j8gb.onrender.com`), initial wake-up probes (`GET /health` -> `GET /ready`) can take tens of seconds before POST requests re-enable.
 - **Scope Completeness vs. Delivery Probability:** The `0–100` Readiness score evaluates specification completeness, closed decisions, and dependency/risk clearance—not engineering feasibility, schedule accuracy, or team execution risk.
 - **Live Gemini Quota Constraints:** Live AI extractions are subject to configured daily and concurrency caps as well as upstream Gemini Free Tier rate limits; deterministic Demo mode and manual workflows remain available locally when quota limits are reached.

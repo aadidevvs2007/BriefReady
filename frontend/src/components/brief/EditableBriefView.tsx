@@ -10,8 +10,10 @@ import {
   FileArchive,
   Plus,
   Printer,
+  Share2,
   Trash2,
 } from "lucide-react";
+import { ClientReviewSharePanel } from "@/components/brief/ClientReviewSharePanel";
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import { useClipboard } from "@/hooks/useClipboard";
 import {
@@ -103,6 +105,7 @@ export function EditableBriefView() {
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [effortError, setEffortError] = useState<string | null>(null);
   const [exportingDocx, setExportingDocx] = useState(false);
+  const [sharePanelOpen, setSharePanelOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<"export" | "backup" | null>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -486,9 +489,25 @@ export function EditableBriefView() {
               <Printer className="h-3.5 w-3.5" />
               <span>Print / Save PDF</span>
             </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={sharePanelOpen ? "default" : "outline"}
+              data-testid="share-for-review-btn"
+              onClick={() => setSharePanelOpen((v) => !v)}
+              className="gap-1.5"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>Share for review</span>
+            </Button>
           </div>
         }
       />
+
+      {sharePanelOpen && (
+        <ClientReviewSharePanel onClose={() => setSharePanelOpen(false)} />
+      )}
 
       {/* Project Title + Inline Scope Status Strip */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs sm:text-sm print:hidden">
