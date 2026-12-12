@@ -52,7 +52,7 @@ export function TraceabilityImpactPanel() {
     removeUserTraceabilityLink,
     applyScopeChange,
     setSelectedDecisionId,
-    connectionState,
+    coreBackendReady,
   } = useAnalysis();
 
   const [activeTab, setActiveTab] = useState<PanelTab>("traceability");
@@ -128,7 +128,7 @@ export function TraceabilityImpactPanel() {
     ? traceabilityGraph.tracesByRequirementId[activeReqId] ?? null
     : null;
 
-  const isBackendReady = connectionState === "ready";
+  const isBackendReady = coreBackendReady;
   const effectiveBrief = editableBrief ?? analysis.generated_brief;
 
   const handlePreviewSimulation = (e: React.FormEvent) => {

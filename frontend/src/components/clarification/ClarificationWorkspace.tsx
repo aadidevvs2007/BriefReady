@@ -34,14 +34,14 @@ export function ClarificationWorkspace() {
     analysis,
     clarificationResponses,
     decisionLedger,
-    connectionState,
+    coreBackendReady,
     setSelectedDecisionId,
     updateDeveloperNote,
     selectSuggestedOption,
     updateClientResponseDraft,
     confirmClientResponse,
   } = useAnalysis();
-  const isBackendReady = connectionState === "ready";
+  const isBackendReady = coreBackendReady;
   const { copiedKey, copyText } = useClipboard();
   const [statusFilter, setStatusFilter] = useState<
     "ALL" | "UNANSWERED" | "PREPARED" | "CONFIRMED"

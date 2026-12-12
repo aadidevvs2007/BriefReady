@@ -82,7 +82,7 @@ function makeSubmissionKey(): string {
 
 export function ClientReviewPortal() {
   const analysisCtx = useOptionalAnalysis();
-  const isBackendReady = (analysisCtx?.connectionState ?? "ready") === "ready";
+  const isBackendReady = analysisCtx ? analysisCtx.coreBackendReady : true;
   const turnstileEnabled = Boolean(
     analysisCtx?.backendHealth?.turnstile_enabled
   );

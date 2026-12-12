@@ -64,9 +64,9 @@ export function DecisionLedgerView() {
     projectIndex,
     switchPersistedProject,
     focusRequirementInDashboard,
-    connectionState,
+    coreBackendReady,
   } = useAnalysis();
-  const isBackendReady = connectionState === "ready";
+  const isBackendReady = coreBackendReady;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | DecisionStatus>("ALL");

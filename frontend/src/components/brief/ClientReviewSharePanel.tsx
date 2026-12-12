@@ -80,7 +80,7 @@ export function ClientReviewSharePanel({
     projectTitle,
     checklist,
     decisionLedger,
-    connectionState,
+    coreBackendReady,
     isCloudAuthEnabled,
     activeCloudVersion,
     cloudSyncStatus,
@@ -89,7 +89,7 @@ export function ClientReviewSharePanel({
   } = useAnalysis();
   const { copiedKey, copyText } = useClipboard();
 
-  const isBackendReady = connectionState === "ready";
+  const isBackendReady = coreBackendReady;
   const accessToken = auth?.accessToken ?? null;
   const isAuthenticatedCloudOwner = Boolean(
     isCloudAuthEnabled && auth?.user && accessToken

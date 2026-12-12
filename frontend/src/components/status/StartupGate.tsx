@@ -33,6 +33,7 @@ export function StartupGate({
 }) {
   const ctx = useOptionalAnalysis();
   const connectionState = ctx?.connectionState ?? "ready";
+  const coreBackendReady = ctx?.coreBackendReady ?? connectionState === "ready";
   const backendHealth = ctx?.backendHealth ?? null;
   const backendReadiness = ctx?.backendReadiness ?? null;
   const statusDetail = ctx?.statusDetail ?? null;
@@ -63,7 +64,7 @@ export function StartupGate({
   }, [graceMs]);
 
   const backendNeedsGate =
-    connectionState !== "ready" &&
+    !coreBackendReady &&
     !dismissed &&
     (graceElapsed ||
       connectionState === "degraded" ||
@@ -79,7 +80,7 @@ export function StartupGate({
 
   useEffect(() => {
     if (!hasShownGate) return;
-    if (connectionState === "ready" || dismissed) {
+    if (coreBackendReady || dismissed) {
       const holdTimer = setTimeout(() => {
         setIsFadingOut(true);
       }, dismissed ? 0 : 220);
@@ -93,12 +94,12 @@ export function StartupGate({
     }
     setIsFadingOut(false);
     setOverlayRemoved(false);
-  }, [hasShownGate, connectionState, dismissed]);
+  }, [hasShownGate, coreBackendReady, dismissed]);
 
   const showOverlay = hasShownGate && !overlayRemoved;
-  const isReadyNow = connectionState === "ready";
+  const isReadyNow = coreBackendReady;
   const isError = connectionState === "error";
-  const isDegraded = connectionState === "degraded";
+  const isDegraded = connectionState === "degraded" && !coreBackendReady;
   const gateBlocking = showOverlay && !isReadyNow && !dismissed;
 
   // Map genuine startup stages strictly to real observed operations

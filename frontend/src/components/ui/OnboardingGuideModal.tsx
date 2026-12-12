@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -98,6 +98,18 @@ const GUIDE_STEPS: GuideStep[] = [
 export function OnboardingGuideModal() {
   const { onboardingOpen, setOnboardingOpen, dismissOnboarding } = useAnalysis();
   const [stepIdx, setStepIdx] = useState(0);
+
+  useEffect(() => {
+    if (!onboardingOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismissOnboarding();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onboardingOpen, dismissOnboarding]);
 
   if (!onboardingOpen) return null;
 

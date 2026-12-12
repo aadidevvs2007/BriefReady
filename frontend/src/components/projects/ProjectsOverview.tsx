@@ -58,7 +58,7 @@ export function ProjectsOverview() {
   const auth = useOptionalAuth();
   const {
     analysis,
-    connectionState,
+    coreBackendReady,
     isCloudAuthEnabled,
     cloudProjects,
     cloudProjectsLoading,
@@ -138,7 +138,7 @@ export function ProjectsOverview() {
     return filtered;
   }, [localMigrationCandidates, selectedLocalIds]);
 
-  const backendReady = connectionState === "ready";
+  const backendReady = coreBackendReady;
 
   const unifiedItems = useMemo<UnifiedLibraryItem[]>(() => {
     if (isCloudAuthEnabled) {

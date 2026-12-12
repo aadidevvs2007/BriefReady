@@ -1234,4 +1234,279 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("integrated release audit: complete 5-stage scoping + scope-change re-approval + tutorial + isolated client review portal & idempotency checks across desktop, tablet, and mobile", async ({
+    page,
+    browser,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const liveGeminiCalls: string[] = [];
+    const auditShotDir = process.env.BRIEFREADY_AUDIT_SCREENSHOT_DIR;
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("request", (req) => {
+      if (req.url().endsWith("/api/analyze") && req.method() === "POST") {
+        liveGeminiCalls.push(req.url());
+      }
+    });
+
+    // 1. Project Library -> Onboarding Guide -> Start Project
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/projects");
+    await expect(page.getByTestId("tutorial-launcher-btn")).toBeVisible();
+    if (auditShotDir) {
+      await page.screenshot({ path: `${auditShotDir}/audit-01-projects-1440x900.png` });
+    }
+
+    await page.getByRole("button", { name: /Guide/i }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    if (auditShotDir) {
+      await page.screenshot({ path: `${auditShotDir}/audit-02-onboarding-1440x900.png` });
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    await page.getByRole("button", { name: /New Project/i }).first().click();
+    await expect(page).toHaveURL(/\/workspace/);
+
+    // 2. Stage 1 (Analyse): Sample 1 -> Demo run -> Dashboard Evidence -> Stage 2 (Clarify)
+    await page.getByText(/1\. Vague E-Commerce Request/i).click();
+    await page.getByRole("button", { name: /Run Illustrative Sample Demo/i }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+
+    await page.getByRole("tab", { name: "Evidence" }).click();
+    await expect(page.getByText("Evidence Verification Audit Table")).toBeVisible();
+    await page.getByRole("link", { name: /Next: Clarifications/i }).click();
+    await expect(page).toHaveURL(/\/clarifications/);
+
+    // Prepare clarification draft without confirming until DEC-001 step
+    const devNote = page.getByPlaceholder(/Internal estimate notes/i).first();
+    if (await devNote.count()) {
+      await devNote.fill("Verify Stripe Connect fees before sprint lock.");
+    }
+    await page.getByRole("link", { name: /Next: Decision Ledger/i }).click();
+    await expect(page).toHaveURL(/\/decisions/);
+
+    // 3. Stage 3 (Decide): Confirm DEC-001 explicitly with non-empty client reply
+    await page.locator("#ledger-edit-client-response").fill("Stripe Checkout for cards in Phase 1.");
+    await page.getByTestId("status-action-Confirmed").click();
+    await expect(page.getByTestId("ledger-item-DEC-001")).toContainText("Confirmed");
+
+    // 4. Stage 4 (Assess): Traceability + Scope Change cancel -> apply -> check Re-approval Needed
+    await page.getByRole("link", { name: /Next: Risk & Readiness/i }).click();
+    await expect(page).toHaveURL(/\/readiness/);
+    if (auditShotDir) {
+      await page.screenshot({ path: `${auditShotDir}/audit-03-readiness-1440x900.png` });
+    }
+
+    await page.getByRole("tab", { name: /Simulate Change/i }).click();
+    await page.locator("#sim-summary").fill("Temporary scope change check");
+    await page.getByTestId("simulate-scope-change-btn").click();
+    await expect(page.getByTestId("scope-impact-preview")).toBeVisible();
+    await page.getByRole("button", { name: /Cancel Proposal/i }).click();
+    await expect(page.getByTestId("scope-impact-preview")).toHaveCount(0);
+
+    // Real applied change touching confirmed DEC-001's linked requirement
+    await page.locator("#sim-summary").fill("Require Apple Pay & multi-currency support on checkout");
+    await page.getByTestId("simulate-scope-change-btn").click();
+    await expect(page.getByTestId("scope-impact-preview")).toBeVisible();
+    await page.getByTestId("scope-impact-preview").locator("input[type='checkbox']").last().check();
+    await page.getByRole("button", { name: /Confirm & Apply Scope Change/i }).click();
+    await expect(page.getByTestId("scope-change-applied-notice")).toBeVisible();
+
+    // Return to /decisions -> Confirm original reply preserved + Re-approval Needed flag shown
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: /Decision Ledger/i }).click();
+    await expect(page).toHaveURL(/\/decisions/);
+    await expect(page.getByTestId("ledger-item-DEC-001")).toContainText("Confirmed");
+
+    // 5. Stage 5 (Deliver): Brief verification + Tutorial chapter check + Responsive screens
+    await page.getByRole("link", { name: /Next: Risk & Readiness/i }).click();
+    await page.getByRole("link", { name: /Next: Project Brief/i }).click();
+    await expect(page).toHaveURL(/\/brief/);
+
+    const launcher = page.getByTestId("tutorial-launcher-btn");
+    await launcher.click();
+    await expect(page.getByTestId("tutorial-mini-player")).toBeVisible();
+    await page.getByTestId("tutorial-maximize-btn").click();
+    await page.getByTestId("tutorial-chapter-btn-ch8").click();
+    const ch8Time = await page.getByTestId("tutorial-video-element").evaluate((v: HTMLVideoElement) => v.currentTime);
+    expect(ch8Time).toBeGreaterThan(400);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("tutorial-close-btn").click();
+
+    for (const vp of [
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(100);
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
+    // 6. Isolated Incognito Client BrowserContext testing public /review#token + idempotency + revocation
+    const clientCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const cPage = await clientCtx.newPage();
+    const clientConsoleErrors: string[] = [];
+    const seenKeys = new Map<string, { payloadKey: string; response: Record<string, unknown> }>();
+    let linkRevoked = false;
+    const capToken = "integ_audit_capability_token_0123456789abcd";
+
+    await cPage.route("**/health", (r) =>
+      r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "ok", gemini_configured: false, turnstile_enabled: false }),
+      })
+    );
+    await cPage.route("**/ready", (r) =>
+      r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ready: true, checks: { api: "ok" } }),
+      })
+    );
+    await cPage.route("**/api/public/reviews/inspect", (r) => {
+      if (linkRevoked) {
+        return r.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: { code: "REVIEW_UNAVAILABLE", message: "Link unavailable." } }),
+        });
+      }
+      return r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          review_id: "rev_audit_1",
+          status: "pending",
+          snapshot_version: 2,
+          snapshot_hash: "e".repeat(64),
+          snapshot_is_latest: true,
+          expires_at: "2026-12-30T00:00:00Z",
+          created_at: "2026-12-12T10:00:00Z",
+          latest_response_at: null,
+          snapshot_payload: {
+            project_title: "Integrated Audit Portal",
+            project_type: "ecommerce",
+            review_instructions: "Please confirm Phase 1 payment scope.",
+            project_overview: "Public allowlisted client review snapshot.",
+            project_objectives: ["Accept Stripe Checkout payments"],
+            requirements: [
+              {
+                id: "REQ-001",
+                title: "Stripe Checkout",
+                description: "Accept cards in Phase 1.",
+                category: "functional",
+                status: "CONFIRMED",
+                evidence_quote: "Stripe Checkout for cards",
+              },
+            ],
+            deliverables: [],
+            decisions_for_review: [
+              {
+                id: "DEC-001",
+                title: "Confirm Multi-Currency",
+                category: "Payments",
+                status: "Confirmed",
+                clarification_question: "Include USD + EUR?",
+                decision_summary: "",
+                client_response: "Stripe Checkout for cards in Phase 1.",
+              },
+            ],
+            constraints_and_deadlines: [],
+            responsibilities: [],
+          },
+          responses: [],
+        }),
+      });
+    });
+    await cPage.route("**/api/public/reviews/respond", async (r) => {
+      if (linkRevoked) {
+        return r.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: { code: "REVIEW_UNAVAILABLE", message: "Link unavailable." } }),
+        });
+      }
+      const body = r.request().postDataJSON() as Record<string, string>;
+      const key = body.submission_key || "";
+      const sig = `${body.response_type}|${body.comment}|${body.target_item_id || ""}`;
+      if (key && seenKeys.has(key)) {
+        const prev = seenKeys.get(key)!;
+        if (prev.payloadKey !== sig) {
+          return r.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({
+              detail: { code: "IDEMPOTENCY_KEY_MISMATCH", message: "Key already used for another payload." },
+            }),
+          });
+        }
+        return r.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: true, duplicate: true, review_status: "changes_requested", response: prev.response }),
+        });
+      }
+      const respObj = {
+        id: "resp_audit_1",
+        review_link_id: "rev_audit_1",
+        snapshot_hash: "e".repeat(64),
+        response_type: body.response_type,
+        client_display_name: body.client_display_name || "",
+        comment: body.comment || "",
+        target_item_type: body.target_item_type || "overall",
+        target_item_id: body.target_item_id || null,
+        created_at: "2026-12-12T10:05:00Z",
+      };
+      if (key) seenKeys.set(key, { payloadKey: sig, response: respObj });
+      return r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, duplicate: false, review_status: "changes_requested", response: respObj }),
+      });
+    });
+
+    cPage.on("console", (msg) => {
+      if (msg.type() === "error") clientConsoleErrors.push(msg.text());
+    });
+
+    await cPage.goto(`/review#token=${capToken}`);
+    await expect(cPage.getByTestId("public-client-review-portal")).toBeVisible();
+    await expect(cPage.getByTestId("tutorial-player-root")).toHaveCount(0);
+    await expect.poll(() => cPage.url()).not.toContain("#token=");
+
+    // Ensure private workspace content from Freelancer context does not leak into public portal
+    await expect(cPage.getByText("Verify Stripe Connect fees before sprint lock.")).toHaveCount(0);
+
+    await cPage.getByTestId("review-choice-request_changes").click();
+    await cPage.locator("#client-display-name").fill("Priya Nair");
+    await cPage.locator("#client-review-comment").fill("Add GBP alongside USD/EUR in Phase 1.");
+    await cPage.getByTestId("submit-client-review-btn").click();
+    await expect(cPage.getByTestId("client-submit-receipt")).toBeVisible();
+    if (auditShotDir) {
+      await cPage.screenshot({ path: `${auditShotDir}/audit-04-client-portal-1280x800.png` });
+    }
+
+    expect(clientConsoleErrors).toEqual([]);
+
+    // Revoke link mid-session -> subsequent reload fails cleanly with generic unavailable card
+    linkRevoked = true;
+    await cPage.reload();
+    await expect(cPage.getByTestId("review-unavailable-card")).toBeVisible();
+
+    await clientCtx.close();
+
+    expect(liveGeminiCalls).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -55,6 +55,7 @@ export function CapabilityStatusPanel({
   const authCtx = useOptionalAuth();
 
   const connectionState = analysisCtx?.connectionState ?? "connecting";
+  const coreBackendReady = analysisCtx?.coreBackendReady ?? connectionState === "ready";
   const backendHealth = analysisCtx?.backendHealth ?? null;
   const retryConnection = analysisCtx?.retryConnection ?? (() => {});
   const isCloudAuthEnabled = Boolean(authCtx?.isSupabaseEnabled);
@@ -66,7 +67,7 @@ export function CapabilityStatusPanel({
   const syncInfo = formatSyncStatusLabel(cloudSyncStatus, isCloudAuthEnabled);
 
   const hasWarningState =
-    connectionState !== "ready" ||
+    !coreBackendReady ||
     cloudSyncStatus === "error" ||
     cloudSyncStatus === "conflict";
 
@@ -74,14 +75,14 @@ export function CapabilityStatusPanel({
   const showDetails = !compact || expanded || hasWarningState;
 
   const backendLabel =
-    connectionState === "ready"
+    coreBackendReady
       ? "Connected"
       : connectionState === "error"
       ? "Unavailable"
       : "Waking";
   const storageLabel = isCloudAuthEnabled
     ? userSignedIn
-      ? connectionState === "ready"
+      ? coreBackendReady
         ? "PostgreSQL Ready"
         : "Waiting on API"
       : "Sign In Required"

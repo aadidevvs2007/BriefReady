@@ -686,4 +686,169 @@ describe("Improvement 3: Client Review Portal & Owner Sharing UI", () => {
     });
     expect(window.sessionStorage.getItem("briefready:review_session_token")).toBeNull();
   });
+
+  it("refuses to mark client review feedback applied when persisting updated Decision Ledger to cloud storage fails (409 conflict)", async () => {
+    currentAuthMock = mockAuthState;
+    const state = makeProjectState();
+    let markedAppliedCalls = 0;
+
+    const ownerLink: OwnerReviewLinkRecord = {
+      id: "rev_conflict",
+      project_id: state.analysis.analysis_id,
+      snapshot_version: 2,
+      snapshot_hash: "f".repeat(64),
+      snapshot_is_latest: true,
+      status: "commented",
+      effective_status: "commented",
+      expires_at: "2026-12-30T00:00:00Z",
+      revoked_at: null,
+      replaced_by_id: null,
+      latest_response_at: "2026-12-12T10:00:00Z",
+      created_at: "2026-12-12T09:00:00Z",
+      updated_at: "2026-12-12T10:00:00Z",
+      snapshot_payload: {
+        project_title: "Clinic Booking Portal",
+        project_type: "Web Portal",
+        review_instructions: "",
+        project_overview: state.analysis.generated_brief.project_overview,
+        project_objectives: state.analysis.generated_brief.project_objectives,
+        requirements: [],
+        deliverables: [],
+        decisions_for_review: [],
+        constraints_and_deadlines: [],
+        responsibilities: [],
+      },
+      responses: [
+        {
+          id: "resp_conflict_1",
+          review_link_id: "rev_conflict",
+          snapshot_hash: "f".repeat(64),
+          response_type: "comment",
+          client_display_name: "Dr. Priya",
+          comment: "Confirmed 48h cancellation window for revised scope.",
+          target_item_type: "decision",
+          target_item_id: "DEC-001",
+          applied_to_ledger: false,
+          applied_at: null,
+          created_at: "2026-12-12T10:00:00Z",
+        },
+      ],
+    };
+
+    const serverProject = {
+      id: state.analysis.analysis_id,
+      owner_id: "user-alice",
+      project_name: "Clinic Booking Portal",
+      project_type: "Web Portal",
+      snippet: "Build client booking portal",
+      schema_version: 1,
+      version: 3,
+      readiness_score: 70,
+      readiness_classification: "Ready for Estimation",
+      unresolved_decisions: 0,
+      total_decisions: 1,
+      is_example: false,
+      created_at: "2026-12-12T08:00:00Z",
+      updated_at: "2026-12-12T08:00:00Z",
+      state,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/health")) return Promise.resolve(makeHealthOk());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/samples")) {
+          return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+        }
+        if (url.endsWith("/api/projects")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ projects: [serverProject] }), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "GET") {
+          return Promise.resolve(new Response(JSON.stringify(serverProject), { status: 200 }));
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "PUT") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                detail: {
+                  code: "VERSION_CONFLICT",
+                  message: "Stale project version.",
+                  server_project: serverProject,
+                },
+              }),
+              { status: 409 }
+            )
+          );
+        }
+        if (url.endsWith("/api/brief/rebuild")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                counts: state.analysis.counts,
+                generated_brief: state.analysis.generated_brief,
+                deliverables_checklist: state.checklist,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                current_project_version: 3,
+                review_links: [ownerLink],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes("/applied")) {
+          markedAppliedCalls += 1;
+          return Promise.resolve(
+            new Response(JSON.stringify(ownerLink.responses[0]), { status: 200 })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <CloudProjectLoader projectId={state.analysis.analysis_id} />
+        <EditableBriefView />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("load-cloud-proj-btn")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByTestId("load-cloud-proj-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("share-for-review-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("share-for-review-btn"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Record into Decision Ledger \(DEC-001\)/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Record into Decision Ledger \(DEC-001\)/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/cloud storage sync did not complete/i)).toBeInTheDocument();
+    });
+    expect(markedAppliedCalls).toBe(0);
+  });
 });

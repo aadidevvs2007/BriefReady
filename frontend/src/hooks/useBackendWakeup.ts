@@ -19,6 +19,25 @@ interface ProbeOutcome {
   detail: string | null;
 }
 
+export function isCoreBackendOperational(
+  connectionState: BackendConnectionState,
+  health: BackendHealth | null,
+  readiness: BackendReadiness | null
+): boolean {
+  if (connectionState === "ready") return true;
+  if (connectionState !== "degraded" || !health || !readiness) return false;
+  const checks = readiness.checks ?? {};
+  const onlyGeminiMissing = checks.gemini_configured === false;
+  const nonGeminiHealthy =
+    checks.turnstile_ready !== false &&
+    (checks.redis_configured ? checks.redis_reachable !== false : true) &&
+    checks.hmac_secret_configured !== false &&
+    checks.admin_usage_configured !== false &&
+    checks.cors_configured !== false &&
+    checks.allowed_hosts_configured !== false;
+  return onlyGeminiMissing && nonGeminiHealthy;
+}
+
 export function useBackendWakeup(params?: {
   onHealthReady?: (health: BackendHealth) => void;
   pollIntervalMs?: number;
@@ -228,8 +247,15 @@ export function useBackendWakeup(params?: {
     };
   }, [clearScheduled, startWakeupCycle]);
 
+  const coreBackendReady = isCoreBackendOperational(
+    connectionState,
+    backendHealth,
+    backendReadiness
+  );
+
   return {
     connectionState,
+    coreBackendReady,
     backendHealth,
     backendReadiness,
     statusDetail,

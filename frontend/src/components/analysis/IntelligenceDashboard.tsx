@@ -200,9 +200,9 @@ export function IntelligenceDashboard() {
     setSelectedDecisionId,
     focusedRequirementId,
     setFocusedRequirementId,
-    connectionState,
+    coreBackendReady,
   } = useAnalysis();
-  const isBackendReady = connectionState === "ready";
+  const isBackendReady = coreBackendReady;
   const [activeTab, setActiveTab] = useState<DashboardTab>("overview");
   const [statusFilter, setStatusFilter] = useState<
     "ALL" | "CONFIRMED" | "UNCLEAR"
