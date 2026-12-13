@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,17 +16,21 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { navigateAfterAuthTransition } from "@/lib/authNavigation";
 import { sanitizeInternalRedirect } from "@/lib/safeRedirect";
 import { getPublicDemoCredentials } from "@/lib/supabase/config";
 import { Card } from "@/components/ui/card";
 
 export function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const redirectTarget = sanitizeInternalRedirect(
     searchParams?.get("redirectTo") ?? null,
     "/projects"
   );
+  const localSignOutWarning =
+    searchParams?.get("notice") === "local-signout"
+      ? "Signed out on this browser, though server session revocation could not be confirmed."
+      : null;
   const {
     isSupabaseEnabled,
     passwordRecoveryEnabled,
@@ -43,12 +47,19 @@ export function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const hasNavigatedRef = useRef(false);
+
+  const completeLoginRedirect = useCallback(() => {
+    if (hasNavigatedRef.current) return;
+    hasNavigatedRef.current = true;
+    navigateAfterAuthTransition(redirectTarget, "/projects");
+  }, [redirectTarget]);
 
   useEffect(() => {
     if (isSupabaseEnabled && !isLoadingSession && user) {
-      router.replace(redirectTarget);
+      completeLoginRedirect();
     }
-  }, [isLoadingSession, isSupabaseEnabled, redirectTarget, router, user]);
+  }, [completeLoginRedirect, isLoadingSession, isSupabaseEnabled, user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,11 +72,11 @@ export function LoginForm() {
     setIsSubmitting(true);
     const res = await signInWithPassword(email.trim(), password);
     setIsSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
+    if (!res.ok || res.error) {
+      setErrorMsg(res.error || "Unable to sign in.");
       return;
     }
-    router.replace(redirectTarget);
+    completeLoginRedirect();
   };
 
   const handleUseDemoCredentials = () => {
@@ -84,11 +95,11 @@ export function LoginForm() {
     setIsSubmitting(true);
     const res = await signInWithPassword(demoCreds.email, demoCreds.password);
     setIsSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
+    if (!res.ok || res.error) {
+      setErrorMsg(res.error || "Unable to sign in.");
       return;
     }
-    router.replace(redirectTarget);
+    completeLoginRedirect();
   };
 
   return (
@@ -126,13 +137,13 @@ export function LoginForm() {
         </div>
       )}
 
-      {sessionExpiredNotice && (
+      {(sessionExpiredNotice || localSignOutWarning) && (
         <div
           role="alert"
           className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-          <span>{sessionExpiredNotice}</span>
+          <span>{sessionExpiredNotice || localSignOutWarning}</span>
         </div>
       )}
 
@@ -286,12 +297,15 @@ export function LoginForm() {
 }
 
 export function SignUpForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const redirectTarget = sanitizeInternalRedirect(
     searchParams?.get("redirectTo") ?? null,
     "/projects"
   );
+  const localSignOutWarning =
+    searchParams?.get("notice") === "local-signout"
+      ? "Signed out on this browser, though server session revocation could not be confirmed."
+      : null;
   const { isSupabaseEnabled, isLoadingSession, user, signUpWithPassword } =
     useAuth();
 
@@ -305,12 +319,19 @@ export function SignUpForm() {
   const [verificationEmailSentTo, setVerificationEmailSentTo] = useState<
     string | null
   >(null);
+  const hasNavigatedRef = useRef(false);
+
+  const completeSignUpRedirect = useCallback(() => {
+    if (hasNavigatedRef.current) return;
+    hasNavigatedRef.current = true;
+    navigateAfterAuthTransition(redirectTarget, "/projects");
+  }, [redirectTarget]);
 
   useEffect(() => {
     if (isSupabaseEnabled && !isLoadingSession && user) {
-      router.replace(redirectTarget);
+      completeSignUpRedirect();
     }
-  }, [isLoadingSession, isSupabaseEnabled, redirectTarget, router, user]);
+  }, [completeSignUpRedirect, isLoadingSession, isSupabaseEnabled, user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,15 +355,15 @@ export function SignUpForm() {
       displayName.trim()
     );
     setIsSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
+    if (!res.ok || res.error) {
+      setErrorMsg(res.error || "Unable to create account.");
       return;
     }
     if (res.needsEmailConfirmation) {
       setVerificationEmailSentTo(email.trim());
       return;
     }
-    router.replace(redirectTarget);
+    completeSignUpRedirect();
   };
 
   return (
@@ -654,13 +675,21 @@ export function ForgotPasswordForm() {
 }
 
 export function ResetPasswordForm() {
-  const router = useRouter();
   const { updatePassword } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -676,13 +705,16 @@ export function ResetPasswordForm() {
     setIsSubmitting(true);
     const res = await updatePassword(password);
     setIsSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
+    if (!res.ok || res.error) {
+      setErrorMsg(res.error || "Unable to update password.");
       return;
     }
     setDone(true);
-    setTimeout(() => {
-      router.replace("/projects");
+    if (redirectTimerRef.current !== null) {
+      clearTimeout(redirectTimerRef.current);
+    }
+    redirectTimerRef.current = setTimeout(() => {
+      navigateAfterAuthTransition("/projects", "/projects");
     }, 1000);
   };
 

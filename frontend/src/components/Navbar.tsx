@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   Cloud,
   FileCheck2,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { useAnalysis } from "@/contexts/AnalysisContext";
 import { useOptionalAuth } from "@/contexts/AuthContext";
+import { navigateAfterAuthTransition } from "@/lib/authNavigation";
 import { formatSyncStatusLabel } from "@/components/status/CapabilityStatusPanel";
 import { WORKSPACE_STAGE_GROUPS, FLAT_STAGE_LINKS } from "@/components/WorkspaceSidebar";
 import { cn } from "@/lib/utils";
@@ -38,8 +40,9 @@ const KNOWN_APP_ROUTES = new Set([
 
 export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
   const pathname = usePathname();
-  const router = useRouter();
   const auth = useOptionalAuth();
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const {
     analysis,
     connectionState,
@@ -55,9 +58,30 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
   const syncBadge = formatSyncStatusLabel(cloudSyncStatus, isCloudAuthEnabled);
 
   const handleSignOut = async () => {
-    if (!auth) return;
-    await auth.signOut();
-    router.replace("/login");
+    if (!auth || isSigningOut) return;
+    setSignOutError(null);
+    setIsSigningOut(true);
+    try {
+      const res = await auth.signOut();
+      if (!res || !res.ok || res.error) {
+        setSignOutError(
+          res?.error || "Unable to sign out right now. Please try again."
+        );
+        return;
+      }
+      const nextUrl = res.message
+        ? "/login?notice=local-signout"
+        : "/login";
+      navigateAfterAuthTransition(nextUrl, "/login");
+    } catch (err) {
+      setSignOutError(
+        err instanceof Error
+          ? err.message
+          : "Unable to sign out right now. Please try again."
+      );
+    } finally {
+      setIsSigningOut(false);
+    }
   };
 
   return (
@@ -66,6 +90,7 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
         <div className="flex items-center gap-4">
           <Link
             href={auth?.isSupabaseEnabled && auth?.user ? "/projects" : "/"}
+            prefetch={auth?.isSupabaseEnabled && auth?.user ? false : undefined}
             className="flex items-center gap-2 text-base font-bold tracking-tight text-slate-900"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white">
@@ -81,6 +106,7 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
             >
               <Link
                 href="/projects"
+                prefetch={false}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   pathname === "/projects"
@@ -93,6 +119,7 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
               </Link>
               <Link
                 href="/workspace"
+                prefetch={false}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   pathname && pathname !== "/" && pathname !== "/projects"
@@ -161,10 +188,11 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
                   <button
                     type="button"
                     onClick={() => void handleSignOut()}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    disabled={isSigningOut}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    Sign Out
+                    {isSigningOut ? "Signing Out..." : "Sign Out"}
                   </button>
                 </>
               ) : (
@@ -195,6 +223,23 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
       </div>
 
       {/* Rendered only when <Navbar /> is mounted standalone outside AppShell (e.g. component tests) */}
+      {signOutError && (
+        <div
+          role="alert"
+          className="border-t border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 sm:px-6"
+        >
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2">
+            <span>{signOutError}</span>
+            <button
+              type="button"
+              onClick={() => setSignOutError(null)}
+              className="font-semibold text-rose-900 underline hover:no-underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {showFallbackPrimaryNav && (
         <>
           <div className="hidden border-t border-slate-100 bg-slate-50/60 md:block">
@@ -217,6 +262,7 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
                       <Link
                         key={item.href}
                         href={disabled ? "/workspace" : item.href}
+                        prefetch={false}
                         aria-disabled={disabled}
                         className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                       >
@@ -239,6 +285,7 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={false}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600"
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />

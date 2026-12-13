@@ -43,12 +43,16 @@ vi.mock("@/contexts/AuthContext", () => ({
 }));
 
 import { sanitizeInternalRedirect } from "@/lib/safeRedirect";
+import { authNavigationDriver } from "@/lib/authNavigation";
 import { GET as confirmAuthGet } from "@/app/auth/confirm/route";
 import { LoginForm } from "@/components/auth/AuthForms";
+
+const mockAuthNavigate = vi.fn();
 
 describe("Open-Redirect Hardening (sanitizeInternalRedirect, /auth/confirm, LoginForm)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(authNavigationDriver, "navigate").mockImplementation(mockAuthNavigate);
     mockSearchParams = new URLSearchParams();
     mockVerifyOtp.mockResolvedValue({ error: null });
     mockExchangeCodeForSession.mockResolvedValue({ error: null });
@@ -174,11 +178,11 @@ describe("Open-Redirect Hardening (sanitizeInternalRedirect, /auth/confirm, Logi
     fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith("/projects");
+      expect(mockAuthNavigate).toHaveBeenCalledWith("/projects");
     });
     unmount();
 
-    mockReplace.mockClear();
+    mockAuthNavigate.mockClear();
     mockSearchParams = new URLSearchParams("redirectTo=%2Fworkspace%3Ftab%3Drecent");
     render(<LoginForm />);
     fireEvent.change(screen.getByLabelText(/Email address/i), {
@@ -190,7 +194,7 @@ describe("Open-Redirect Hardening (sanitizeInternalRedirect, /auth/confirm, Logi
     fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith("/workspace?tab=recent");
+      expect(mockAuthNavigate).toHaveBeenCalledWith("/workspace?tab=recent");
     });
   });
 });

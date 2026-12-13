@@ -109,13 +109,13 @@ export function LandingView() {
             </>
           ) : cloudMode && signedIn ? (
             <>
-              <Link href="/projects">
+              <Link href="/projects" prefetch={false}>
                 <Button size="lg" className="gap-2">
                   <FolderKanban className="h-4 w-4" />
                   <span>Open Project Library</span>
                 </Button>
               </Link>
-              <Link href="/workspace">
+              <Link href="/workspace" prefetch={false}>
                 <Button size="lg" variant="outline" className="gap-2 bg-white">
                   <span>Start New Request</span>
                   <ArrowRight className="h-4 w-4" />
@@ -124,13 +124,13 @@ export function LandingView() {
             </>
           ) : (
             <>
-              <Link href="/workspace">
+              <Link href="/workspace" prefetch={false}>
                 <Button size="lg" className="gap-2">
                   <span>Start a Project</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </Link>
-              <Link href="/workspace?sample=sample-vague-ecommerce">
+              <Link href="/workspace?sample=sample-vague-ecommerce" prefetch={false}>
                 <Button size="lg" variant="outline" className="gap-2 bg-white">
                   <span>Try an Example</span>
                 </Button>
@@ -566,24 +566,72 @@ export function LandingView() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <Link href="/workspace">
-                <Button
-                  size="lg"
-                  className="gap-2 bg-indigo-600 text-white hover:bg-indigo-500"
-                >
-                  <span>Start a Project</span>
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-              </Link>
-              <Link href="/workspace?sample=sample-vague-ecommerce">
-                <Button
-                  size="lg"
-                  variant="outline"
-                  className="border-slate-600 bg-slate-800 text-white hover:bg-slate-700"
-                >
-                  <span>Try an Example</span>
-                </Button>
-              </Link>
+              {cloudMode && !signedIn ? (
+                <>
+                  <Link href="/login">
+                    <Button
+                      size="lg"
+                      className="gap-2 bg-indigo-600 text-white hover:bg-indigo-500"
+                    >
+                      <LogIn className="h-4 w-4" />
+                      <span>Sign In</span>
+                    </Button>
+                  </Link>
+                  <Link href="/signup">
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      className="gap-2 border-slate-600 bg-slate-800 text-white hover:bg-slate-700"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      <span>Create Account</span>
+                    </Button>
+                  </Link>
+                </>
+              ) : cloudMode && signedIn ? (
+                <>
+                  <Link href="/projects" prefetch={false}>
+                    <Button
+                      size="lg"
+                      className="gap-2 bg-indigo-600 text-white hover:bg-indigo-500"
+                    >
+                      <FolderKanban className="h-4 w-4" />
+                      <span>Open Project Library</span>
+                    </Button>
+                  </Link>
+                  <Link href="/workspace" prefetch={false}>
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      className="gap-2 border-slate-600 bg-slate-800 text-white hover:bg-slate-700"
+                    >
+                      <span>Start a Project</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </Button>
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link href="/workspace" prefetch={false}>
+                    <Button
+                      size="lg"
+                      className="gap-2 bg-indigo-600 text-white hover:bg-indigo-500"
+                    >
+                      <span>Start a Project</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </Button>
+                  </Link>
+                  <Link href="/workspace?sample=sample-vague-ecommerce" prefetch={false}>
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      className="border-slate-600 bg-slate-800 text-white hover:bg-slate-700"
+                    >
+                      <span>Try an Example</span>
+                    </Button>
+                  </Link>
+                </>
+              )}
             </div>
           </CardContent>
         </Card>
