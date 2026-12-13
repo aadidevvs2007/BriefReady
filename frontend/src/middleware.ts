@@ -64,14 +64,20 @@ export async function middleware(request: NextRequest) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.searchParams.set("redirectTo", `${pathname}${search}`);
-    return NextResponse.redirect(loginUrl);
+    const redirectResponse = NextResponse.redirect(loginUrl);
+    redirectResponse.headers.set("Cache-Control", "no-store, private");
+    redirectResponse.headers.set("Vary", "Cookie");
+    return redirectResponse;
   }
 
   if (isAuthenticated && isAuthEntryPath(pathname)) {
     const projectsUrl = request.nextUrl.clone();
     projectsUrl.pathname = "/projects";
     projectsUrl.search = "";
-    return NextResponse.redirect(projectsUrl);
+    const redirectResponse = NextResponse.redirect(projectsUrl);
+    redirectResponse.headers.set("Cache-Control", "no-store, private");
+    redirectResponse.headers.set("Vary", "Cookie");
+    return redirectResponse;
   }
 
   return supabaseResponse;

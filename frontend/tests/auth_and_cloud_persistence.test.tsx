@@ -41,7 +41,10 @@ import { LoginForm, SignUpForm } from "@/components/auth/AuthForms";
 import { ProjectsOverview } from "@/components/projects/ProjectsOverview";
 import { CloudSyncBanner } from "@/components/projects/CloudSyncBanner";
 import { Navbar } from "@/components/Navbar";
+import { authNavigationDriver } from "@/lib/authNavigation";
 import type { AnalysisResponse, CloudProjectRecord, CloudProjectSummary } from "@/types/analysis";
+
+const mockAuthNavigate = vi.fn();
 
 function healthOk() {
   return new Response(
@@ -211,7 +214,7 @@ function makeDefaultAuth(overrides: Partial<any> = {}) {
       .mockResolvedValue({ ok: true, error: null, needsEmailConfirmation: true }),
     requestPasswordReset: vi.fn().mockResolvedValue({ ok: true, error: null }),
     updatePassword: vi.fn().mockResolvedValue({ ok: true, error: null }),
-    signOut: vi.fn().mockResolvedValue(undefined),
+    signOut: vi.fn().mockResolvedValue({ ok: true, error: null }),
     ...overrides,
   };
 }
@@ -221,6 +224,8 @@ describe("Authentication, Route Protection, Cloud Persistence & Local Migration"
     vi.restoreAllMocks();
     mockReplace.mockReset();
     mockPush.mockReset();
+    mockAuthNavigate.mockReset();
+    vi.spyOn(authNavigationDriver, "navigate").mockImplementation(mockAuthNavigate);
     mockPathname = "/projects";
     mockSearchParams = new URLSearchParams();
     window.localStorage.clear();
@@ -311,7 +316,7 @@ describe("Authentication, Route Protection, Cloud Persistence & Local Migration"
         "demo@briefready.dev",
         "DemoPassword123!"
       );
-      expect(mockReplace).toHaveBeenCalledWith("/projects");
+      expect(mockAuthNavigate).toHaveBeenCalledWith("/projects");
     });
   });
 
@@ -338,6 +343,7 @@ describe("Authentication, Route Protection, Cloud Persistence & Local Migration"
     await waitFor(() => {
       expect(screen.getByText("Verify your email address")).toBeInTheDocument();
     });
+    expect(mockAuthNavigate).not.toHaveBeenCalled();
 
     // When email confirmation is off, signing up redirects cleanly to /projects
     const signUpInstant = vi.fn().mockResolvedValue({
@@ -345,7 +351,7 @@ describe("Authentication, Route Protection, Cloud Persistence & Local Migration"
       error: null,
       needsEmailConfirmation: false,
     });
-    mockReplace.mockReset();
+    mockAuthNavigate.mockReset();
     mockAuthState = makeDefaultAuth({ signUpWithPassword: signUpInstant });
     rerender(<SignUpForm key="instant" />);
     fireEvent.change(screen.getByLabelText("Email address"), {
@@ -360,7 +366,7 @@ describe("Authentication, Route Protection, Cloud Persistence & Local Migration"
     fireEvent.click(screen.getByRole("button", { name: /Create Account/i }));
 
     await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith("/projects");
+      expect(mockAuthNavigate).toHaveBeenCalledWith("/projects");
     });
   });
 

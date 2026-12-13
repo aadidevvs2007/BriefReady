@@ -40,7 +40,7 @@ export interface AuthContextValue {
   ) => Promise<AuthActionResult>;
   requestPasswordReset: (email: string) => Promise<AuthActionResult>;
   updatePassword: (newPassword: string) => Promise<AuthActionResult>;
-  signOut: () => Promise<void>;
+  signOut: () => Promise<AuthActionResult>;
 }
 
 function mapSupabaseUser(user: User | null | undefined): AuthUser | null {
@@ -156,7 +156,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (error) {
         return { ok: false, error: error.message || "Unable to sign in." };
       }
-      applySession(data.session ?? null);
+      let activeSession: Session | null = data.session ?? null;
+      if (!activeSession) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        activeSession = sessionData.session ?? null;
+      }
+      if (!activeSession) {
+        return {
+          ok: false,
+          error: "Unable to verify your active session. Please try again.",
+        };
+      }
+      applySession(activeSession);
       return { ok: true, error: null };
     },
     [applySession]
@@ -275,16 +286,82 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (): Promise<AuthActionResult> => {
+    const prevHadActiveUser = hadActiveUserRef.current;
     intentionalSignOutRef.current = true;
-    hadActiveUserRef.current = false;
     setSessionExpiredNotice(null);
     const supabase = getSupabaseBrowserClient();
-    if (supabase) {
-      await supabase.auth.signOut().catch(() => {});
+    if (!supabase) {
+      intentionalSignOutRef.current = false;
+      hadActiveUserRef.current = false;
+      setUser(null);
+      setAccessToken(null);
+      return { ok: true, error: null };
     }
+
+    let signOutError: string | null = null;
+    try {
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      if (error) {
+        signOutError = error.message || "Unable to complete sign out cleanly.";
+      }
+    } catch (err) {
+      signOutError =
+        err instanceof Error
+          ? err.message
+          : "Unable to complete sign out cleanly.";
+    }
+
+    // Verify local session storage/cookies are actually cleared before wiping
+    // React auth state or navigating to /login (prevents middleware bounce).
+    let sessionCleared = false;
+    let verificationError: string | null = null;
+    try {
+      const { data: sessionData, error: getSessionError } =
+        await supabase.auth.getSession();
+      if (getSessionError) {
+        verificationError =
+          getSessionError.message || "Unable to verify session cleanup.";
+      } else if (sessionData.session) {
+        verificationError =
+          "Your browser session is still active. Please try signing out again.";
+      } else {
+        sessionCleared = true;
+      }
+    } catch (err) {
+      verificationError =
+        err instanceof Error
+          ? err.message
+          : "Unable to verify session cleanup.";
+    }
+
+    if (!sessionCleared) {
+      intentionalSignOutRef.current = false;
+      hadActiveUserRef.current = prevHadActiveUser;
+      return {
+        ok: false,
+        error:
+          verificationError ||
+          signOutError ||
+          "Unable to clear your active session. Please try again.",
+      };
+    }
+
+    // Explicit safe reset after verifying local cleanup (idempotent if the
+    // SIGNED_OUT listener already cleared it).
+    intentionalSignOutRef.current = false;
+    hadActiveUserRef.current = false;
     setUser(null);
     setAccessToken(null);
+    if (signOutError) {
+      return {
+        ok: true,
+        error: null,
+        message:
+          "Signed out on this browser, though server session revocation could not be confirmed.",
+      };
+    }
+    return { ok: true, error: null };
   }, []);
 
   const clearSessionExpiredNotice = useCallback(() => {
