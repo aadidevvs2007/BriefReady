@@ -37,7 +37,7 @@ Protected live AI extraction + deterministic scoping intelligence pipeline.
   - `optional_project_type` (`Optional[str]`)
   - `turnstile_token` (`Optional[str]`, max length `2048`)
   - `privacy_acknowledged` (`bool`)
-- **AI & Security:** Calls Google Gemini once (`gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, structured JSON) after Turnstile, IP rate-limit, concurrency, and daily quota checks.
+- **AI & Security:** Calls Google Gemini once (`gemini-3.5-flash-lite`, `ThinkingLevel.LOW`, structured JSON) after Turnstile (`TURNSTILE_EXPECTED_ACTION=briefready_analyze`), IP rate-limit, concurrency, and daily quota checks.
 - **Response (`AnalysisResponse`):** Contains `analysis_id`, `mode` (`"live_gemini"`), `model_used`, normalized `requirements`, `missing_decisions`, `vague_terms`, `contradictions`, `dependencies`, `clarification_questions`, `deliverables_checklist`, `generated_brief`, verified `counts`, `analysis_warnings`, `usage_metadata`, and `disclosure`.
 
 ### `POST /api/analyze/demo`
@@ -123,6 +123,7 @@ Existing saved projects without these optional fields continue loading cleanly w
 Protected by Supabase Auth JWT (`Authorization: Bearer <jwt>`), owner verification, PostgreSQL `FORCE ROW LEVEL SECURITY`, and project rate limits (`PROJECT_OPS_PER_MINUTE`). Zero Gemini calls are made.
 
 - `GET /api/projects/{project_id}/review-links` -> `ProjectReviewLinksListResponse`: Returns review link metadata (`id`, `snapshot_version`, `snapshot_hash`, `snapshot_is_latest`, `effective_status`, `expires_at`, `revoked_at`, `snapshot_payload`, chronological `responses[]`). Never returns `token_hash` or raw tokens.
+- `POST /api/projects/{project_id}/review-links/preview` -> `ReviewLinkPreviewResponse`: Runs the exact same `build_allowlisted_review_snapshot` server serializer used when issuing links so the owner can inspect the allowlisted client view before generating a token.
 - `POST /api/projects/{project_id}/review-links` -> `CreateReviewLinkResponse` (`201 Created`): Accepts allowlist filters (`included_requirement_ids`, `included_deliverable_ids`, `included_decision_ids`, `include_effort_estimates`, `review_instructions`, `expires_in_days` default `14`, `revoke_existing_active`), computes canonical SHA-256 `snapshot_hash`, stores SHA-256 `token_hash` only, and returns `raw_token` + `/review#token=...` once.
 - `POST /api/projects/{project_id}/review-links/{review_id}/revoke` -> `OwnerReviewLinkRecord`: Immediately sets `revoked_at` so public access returns uniform `404 REVIEW_UNAVAILABLE`.
 - `POST /api/projects/{project_id}/review-links/{review_id}/responses/{response_id}/applied` -> `ClientReviewResponseItem`: Marks an explicit decision-targeted client response as `applied_to_ledger = true` after owner review.
@@ -131,8 +132,8 @@ Protected by Supabase Auth JWT (`Authorization: Bearer <jwt>`), owner verificati
 
 Every response forces `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. All endpoints use POST JSON bodies so raw capability tokens never enter URL paths or query strings, and return uniform `404 REVIEW_UNAVAILABLE` for invalid, expired, or revoked tokens.
 
-- `POST /api/public/reviews/inspect` -> `PublicReviewInspectResponse`: Rate-limited (`PUBLIC_REVIEW_READS_PER_MINUTE = 30`); hashes bearer `token` with SHA-256 and calls `public.get_public_client_review(p_token_hash)`. Returns allowlisted `snapshot_payload`, `snapshot_version`, `snapshot_is_latest`, expiry, and public responses.
-- `POST /api/public/reviews/respond` -> `PublicReviewSubmitResponse`: Rate-limited (`PUBLIC_REVIEW_WRITES_PER_MINUTE = 10`), enforces Turnstile when `TURNSTILE_ENABLED=true`, validates written comments (`>= 3` chars for `request_changes`/`comment`), verifies optional `target_item_id` membership in `snapshot_payload`, deduplicates matching retries via `submission_key` while rejecting altered replays with `409 IDEMPOTENCY_KEY_MISMATCH`, and calls `public.submit_public_client_review(...)` (`FOR UPDATE` row lock). Overall approvals never auto-confirm individual Decision Ledger records.
+- `POST /api/public/reviews/inspect` -> `PublicReviewInspectResponse`: Rate-limited (`PUBLIC_REVIEW_READS_PER_MINUTE = 30`); hashes bearer `token` with SHA-256 and calls `public.get_public_client_review(p_token_hash)`. Does not require a Turnstile challenge on read/inspection. Returns allowlisted `snapshot_payload`, `snapshot_version`, `snapshot_is_latest`, expiry, and public responses.
+- `POST /api/public/reviews/respond` -> `PublicReviewSubmitResponse`: Rate-limited (`PUBLIC_REVIEW_WRITES_PER_MINUTE = 10`), enforces Turnstile (`TURNSTILE_REVIEW_ACTION=briefready_review`; optional temporary `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` rollout flag) when `TURNSTILE_ENABLED=true`, validates written comments (`>= 3` chars for `request_changes`/`comment`), verifies optional `target_item_id` membership in `snapshot_payload`, deduplicates matching retries via `submission_key` while rejecting altered replays with `409 IDEMPOTENCY_KEY_MISMATCH`, and calls `public.submit_public_client_review(...)` (`FOR UPDATE` row lock). Overall approvals never auto-confirm individual Decision Ledger records.
 
 ---
 

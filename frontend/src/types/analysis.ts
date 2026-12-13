@@ -696,6 +696,13 @@ export interface CreateReviewLinkResponse {
   share_fragment_path: string;
 }
 
+export interface ReviewLinkPreviewResponse {
+  project_id: string;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_payload: ClientReviewSnapshotPayload;
+}
+
 export interface ProjectReviewLinksListResponse {
   project_id: string;
   current_project_version: number;

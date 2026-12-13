@@ -8,6 +8,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.routes import router
 from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
+
+_startup_logger = get_logger("briefready.app")
 
 
 class BodySizeLimitMiddleware(BaseHTTPMiddleware):
@@ -102,6 +105,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI instance."""
     active_settings = settings or get_settings()
+    if active_settings.turnstile_review_allow_legacy_analyze_transition:
+        _startup_logger.warning(
+            "TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=true is active. Disable this transition flag immediately after updating the frontend."
+        )
     app = FastAPI(
         title=active_settings.app_name,
         version=active_settings.app_version,

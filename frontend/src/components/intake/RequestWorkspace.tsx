@@ -64,12 +64,12 @@ export function RequestWorkspace() {
   const isOverLimit = charCount > MAX_REQUEST_CHARS;
   const isEmpty = !originalRequest.trim();
 
+  const turnstileEnabled = Boolean(backendHealth?.turnstile_enabled);
   const turnstileSiteKey =
     process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() || "";
-  const needsTurnstileToken =
-    Boolean(turnstileSiteKey) || Boolean(backendHealth?.turnstile_enabled);
+  const needsTurnstileToken = turnstileEnabled;
   const turnstileBlockedByMissingSiteKey =
-    Boolean(backendHealth?.turnstile_enabled) && !turnstileSiteKey;
+    turnstileEnabled && !turnstileSiteKey;
 
   const matchesSample = samples.some(
     (s) => s.original_request.trim() === originalRequest.trim()
@@ -243,7 +243,7 @@ export function RequestWorkspace() {
                 </label>
               </div>
 
-              {turnstileSiteKey && (
+              {turnstileEnabled && turnstileSiteKey && (
                 <TurnstileWidget
                   siteKey={turnstileSiteKey}
                   resetSignal={turnstileResetSignal}

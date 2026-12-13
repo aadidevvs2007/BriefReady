@@ -543,6 +543,180 @@ def test_turnstile_verification_cases():
             http_client=httpx.Client(transport=httpx.MockTransport(timeout_handler)),
         )
 
+    # 20b. Separate expected_action isolation (/api/analyze vs /api/public/reviews/respond)
+    review_token_resp = _mock_http(
+        {
+            "success": True,
+            "hostname": "briefready.vercel.app",
+            "action": "briefready_review",
+        }
+    )
+    with pytest.raises(TurnstileVerificationError) as exc_analyze_only:
+        verify_turnstile_token(
+            token="review-only-token",
+            client_ip="198.51.100.1",
+            settings=settings,
+            store=store,
+            expected_action=settings.turnstile_expected_action,
+            http_client=review_token_resp,
+        )
+    assert exc_analyze_only.value.code == "TURNSTILE_ACTION_MISMATCH"
+
+    verify_turnstile_token(
+        token="review-only-token",
+        client_ip="198.51.100.1",
+        settings=settings,
+        store=store,
+        expected_action=settings.turnstile_review_action,
+        http_client=review_token_resp,
+    )
+
+    from app.core.config import validate_turnstile_configuration
+
+    # 1. Different non-empty actions pass (with transition False or True)
+    ok_distinct, _ = validate_turnstile_configuration(settings)
+    assert ok_distinct is True
+    ok_distinct_trans, _ = validate_turnstile_configuration(
+        settings.model_copy(update={"turnstile_review_allow_legacy_analyze_transition": True})
+    )
+    assert ok_distinct_trans is True
+
+    # 2. Empty analysis action fails
+    ok_empty_analyze, msg_empty_analyze = validate_turnstile_configuration(
+        settings.model_copy(update={"turnstile_expected_action": "   "})
+    )
+    assert ok_empty_analyze is False
+    assert "TURNSTILE_EXPECTED_ACTION" in msg_empty_analyze
+
+    # 3. Empty review action fails
+    ok_empty_review, msg_empty_review = validate_turnstile_configuration(
+        settings.model_copy(update={"turnstile_review_action": "   "})
+    )
+    assert ok_empty_review is False
+    assert "TURNSTILE_REVIEW_ACTION" in msg_empty_review
+
+    # 4. Identical canonical actions fail even when transition flag is enabled
+    ok_same, msg_same = validate_turnstile_configuration(
+        settings.model_copy(
+            update={
+                "turnstile_review_action": "briefready_analyze",
+                "turnstile_review_allow_legacy_analyze_transition": True,
+            }
+        )
+    )
+    assert ok_same is False
+    assert "distinct" in msg_same.lower()
+
+    # 5. Leading/trailing whitespace cannot bypass distinct-action check
+    ok_ws, msg_ws = validate_turnstile_configuration(
+        settings.model_copy(
+            update={
+                "turnstile_expected_action": " briefready_analyze ",
+                "turnstile_review_action": "briefready_analyze\t",
+            }
+        )
+    )
+    assert ok_ws is False
+    assert "distinct" in msg_ws.lower()
+
+    # 6. Turnstile-disabled local development retains existing supported behavior
+    dev_disabled = _base_dev_settings(
+        turnstile_enabled=False,
+        turnstile_expected_action="briefready_analyze",
+        turnstile_review_action="briefready_analyze",
+    )
+    ok_dev, _ = validate_turnstile_configuration(dev_disabled)
+    assert ok_dev is True
+
+
+def test_analyze_http_route_strictly_isolates_turnstile_action_regardless_of_review_transition(monkeypatch):
+    import app.api.routes as api_routes
+    import app.services.turnstile as turnstile_mod
+    from app.services.analyzer import assemble_analysis_response
+
+    settings = _base_dev_settings(
+        turnstile_enabled=True,
+        turnstile_secret_key="test-cf-secret",
+        turnstile_allowed_hostnames="brief-ready-indol.vercel.app",
+        turnstile_expected_action="briefready_analyze",
+        turnstile_review_action="briefready_review",
+        turnstile_review_allow_legacy_analyze_transition=True,
+    )
+    quota_store = InMemoryQuotaStore()
+    monkeypatch.setattr(api_routes, "get_quota_store", lambda _s: quota_store)
+
+    def _siteverify_handler(request: httpx.Request) -> httpx.Response:
+        from urllib.parse import parse_qs
+
+        tok = (parse_qs(request.content.decode("utf-8")).get("response") or [""])[0]
+        if tok == "tok-review-action":
+            return httpx.Response(
+                200,
+                json={"success": True, "hostname": "brief-ready-indol.vercel.app", "action": "briefready_review"},
+            )
+        return httpx.Response(
+            200,
+            json={"success": True, "hostname": "brief-ready-indol.vercel.app", "action": "briefready_analyze"},
+        )
+
+    real_httpx_client = httpx.Client
+
+    class _MockHttpxClient:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_httpx_client(transport=httpx.MockTransport(_siteverify_handler))
+
+        def __enter__(self):
+            return self._inner
+
+        def __exit__(self, *args):
+            self._inner.close()
+
+    monkeypatch.setattr(turnstile_mod.httpx, "Client", _MockHttpxClient)
+
+    pipeline_calls = 0
+
+    def _fake_pipeline(payload, _settings, quota_coordinator=None):
+        nonlocal pipeline_calls
+        pipeline_calls += 1
+        extraction = LLMExtractionOutput.model_validate_json(_sample_extraction_json())
+        return assemble_analysis_response(
+            analysis_id="anl_turnstile_iso_1",
+            original_request=payload.original_request,
+            optional_project_type=payload.optional_project_type,
+            extraction=extraction,
+            mode="live_gemini",
+            model_used="gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr(api_routes, "run_analysis_pipeline", _fake_pipeline)
+    client = _make_app_client(settings)
+
+    # Even with review compatibility enabled, POST /api/analyze MUST reject briefready_review
+    rejected = client.post(
+        "/api/analyze",
+        json={
+            "original_request": "Build a 2-page website.",
+            "privacy_acknowledged": True,
+            "turnstile_token": "tok-review-action",
+        },
+    )
+    assert rejected.status_code == 403
+    assert rejected.json()["detail"]["code"] == "TURNSTILE_ACTION_MISMATCH"
+    assert pipeline_calls == 0
+
+    # Correct briefready_analyze token proceeds cleanly
+    accepted = client.post(
+        "/api/analyze",
+        json={
+            "original_request": "Build a 2-page website.",
+            "privacy_acknowledged": True,
+            "turnstile_token": "tok-analyze-action",
+        },
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["mode"] == "live_gemini"
+    assert pipeline_calls == 1
+
 
 # 22, 23, 24, 27: Admin usage endpoint auth, privacy, and no public global quota leak
 def test_admin_usage_endpoint_auth_and_privacy():

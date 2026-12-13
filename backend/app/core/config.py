@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     turnstile_secret_key: str = ""
     turnstile_allowed_hostnames: str = "localhost,127.0.0.1"
     turnstile_expected_action: str = "briefready_analyze"
+    turnstile_review_action: str = "briefready_review"
+    turnstile_review_allow_legacy_analyze_transition: bool = False
     turnstile_timeout_seconds: float = 5.0
 
     # Owner-only usage endpoint authentication
@@ -253,10 +255,22 @@ def validate_turnstile_configuration(settings: Settings) -> tuple[bool, str]:
                 False,
                 "TURNSTILE_ALLOWED_HOSTNAMES must list at least one hostname.",
             )
-        if not settings.turnstile_expected_action.strip():
+        expected_action = settings.turnstile_expected_action.strip()
+        review_action = settings.turnstile_review_action.strip()
+        if not expected_action:
             return (
                 False,
                 "TURNSTILE_EXPECTED_ACTION must be configured.",
+            )
+        if not review_action:
+            return (
+                False,
+                "TURNSTILE_REVIEW_ACTION must be configured.",
+            )
+        if expected_action == review_action:
+            return (
+                False,
+                "TURNSTILE_EXPECTED_ACTION and TURNSTILE_REVIEW_ACTION must be distinct so analysis and public-review verification remain isolated.",
             )
 
     return True, "ok"

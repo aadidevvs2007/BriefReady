@@ -480,3 +480,442 @@ def test_adversarial_idempotency_mismatch_concurrency_owner_forgery_and_proxy_ip
     )
     assert spoof_res.status_code == 400
     assert spoof_res.json()["detail"]["code"] == "UNTRUSTED_CLIENT_IP"
+
+
+def test_public_review_turnstile_full_security_and_retry_idempotency(monkeypatch) -> None:
+    import app.services.turnstile as turnstile_mod
+
+    settings = _cloud_settings().model_copy(
+        update={
+            "turnstile_enabled": True,
+            "turnstile_secret_key": "test-cf-secret-key",
+            "turnstile_allowed_hostnames": "brief-ready-indol.vercel.app,localhost",
+            "turnstile_expected_action": "briefready_analyze",
+            "turnstile_review_action": "briefready_review",
+            "public_review_reads_per_minute": 30,
+            "public_review_writes_per_minute": 30,
+        }
+    )
+    client, store, priv_key, _ = _setup_client(monkeypatch, settings_override=settings)
+    token_alice = _seed_rich_project(client, priv_key)
+    token_bob = _sign_es256_token(priv_key, sub=USER_B, email="bob@example.com")
+
+    # Owner preview matches allowlist & excludes private notes/AI/history without storing a link
+    preview_res = client.post(
+        "/api/projects/proj-collab-1/review-links/preview",
+        headers={"Authorization": f"Bearer {token_alice}"},
+        json={"review_instructions": "Preview instruction check."},
+    )
+    assert preview_res.status_code == 200
+    preview_data = preview_res.json()
+    assert preview_data["snapshot_payload"]["review_instructions"] == "Preview instruction check."
+    assert "SECRET_INTERNAL_OWNER_NOTE_DO_NOT_SHARE" not in preview_res.text
+    assert "INTERNAL_AI_SUGGESTION_SECRET" not in preview_res.text
+    assert len(store._review_links) == 0
+
+    bob_preview = client.post(
+        "/api/projects/proj-collab-1/review-links/preview",
+        headers={"Authorization": f"Bearer {token_bob}"},
+        json={},
+    )
+    assert bob_preview.status_code == 403
+
+    created = client.post(
+        "/api/projects/proj-collab-1/review-links",
+        headers={"Authorization": f"Bearer {token_alice}"},
+        json={"review_instructions": "Preview instruction check."},
+    ).json()
+    assert created["review_link"]["snapshot_hash"] == preview_data["snapshot_hash"]
+    raw_token = created["raw_token"]
+
+    def _siteverify_handler(request: httpx.Request) -> httpx.Response:
+        from urllib.parse import parse_qs
+
+        form = parse_qs(request.content.decode("utf-8"))
+        tok = (form.get("response") or [""])[0]
+        if tok == "tok-network-down":
+            raise httpx.ReadTimeout("Cloudflare Siteverify timeout")
+        if tok == "tok-invalid":
+            return httpx.Response(
+                200, json={"success": False, "error-codes": ["invalid-input-response"]}
+            )
+        if tok == "tok-wrong-host":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "hostname": "attacker.example.com",
+                    "action": "briefready_review",
+                },
+            )
+        if tok == "tok-wrong-action":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "hostname": "brief-ready-indol.vercel.app",
+                    "action": "briefready_analyze",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "hostname": "brief-ready-indol.vercel.app",
+                "action": "briefready_review",
+            },
+        )
+
+    real_httpx_client = httpx.Client
+
+    class _MockHttpxClient:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_httpx_client(transport=httpx.MockTransport(_siteverify_handler))
+
+        def __enter__(self):
+            return self._inner
+
+        def __exit__(self, *args):
+            self._inner.close()
+
+    monkeypatch.setattr(turnstile_mod.httpx, "Client", _MockHttpxClient)
+
+    # 1. Public inspect succeeds WITHOUT Turnstile even when Turnstile is enabled
+    inspect_ok = client.post("/api/public/reviews/inspect", json={"token": raw_token})
+    assert inspect_ok.status_code == 200
+
+    # 2. Valid review token (action=briefready_review + allowed host) succeeds
+    valid_res = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "client_display_name": "Priya",
+            "comment": "Approved Phase 1 booking details.",
+            "submission_key": "sub-valid-1",
+            "turnstile_token": "tok-good-1",
+        },
+    )
+    assert valid_res.status_code == 200
+    assert valid_res.json()["duplicate"] is False
+    assert len(store._review_responses) == 1
+
+    # 3. Same Turnstile token cannot be replayed
+    replay_res = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Attempt replay",
+            "submission_key": "sub-replay-1",
+            "turnstile_token": "tok-good-1",
+        },
+    )
+    assert replay_res.status_code == 403
+    assert replay_res.json()["detail"]["code"] == "TURNSTILE_TOKEN_EXPIRED"
+    assert len(store._review_responses) == 1
+
+    # 4. Wrong action (briefready_analyze) rejected on public review endpoint
+    wrong_action = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Wrong action test",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-wrong-action",
+        },
+    )
+    assert wrong_action.status_code == 403
+    assert wrong_action.json()["detail"]["code"] == "TURNSTILE_ACTION_MISMATCH"
+    assert len(store._review_responses) == 1
+
+    # 5. Wrong hostname rejected
+    wrong_host = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Wrong host test",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-wrong-host",
+        },
+    )
+    assert wrong_host.status_code == 403
+    assert wrong_host.json()["detail"]["code"] == "TURNSTILE_HOSTNAME_MISMATCH"
+    assert len(store._review_responses) == 1
+
+    # 6. Invalid & missing tokens rejected without creating records
+    bad_tok = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Invalid token test",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-invalid",
+        },
+    )
+    assert bad_tok.status_code == 403
+    assert bad_tok.json()["detail"]["code"] == "TURNSTILE_TOKEN_INVALID"
+
+    miss_tok = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Missing token test",
+            "submission_key": "sub-retry-flow",
+        },
+    )
+    assert miss_tok.status_code == 403
+    assert miss_tok.json()["detail"]["code"] == "TURNSTILE_TOKEN_MISSING"
+
+    # 7. Siteverify timeout/network error fails closed with 503
+    net_down = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Siteverify timeout test",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-network-down",
+        },
+    )
+    assert net_down.status_code == 503
+    assert net_down.json()["detail"]["code"] == "TURNSTILE_UNAVAILABLE"
+    assert len(store._review_responses) == 1
+
+    # 8. Safe retry with fresh valid Turnstile token + SAME submission_key succeeds once & deduplicates repeats
+    retry_ok = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "request_changes",
+            "client_display_name": "Priya",
+            "comment": "Please clarify sprint 2 deliverable.",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-good-2",
+        },
+    )
+    assert retry_ok.status_code == 200
+    assert retry_ok.json()["duplicate"] is False
+    assert len(store._review_responses) == 2
+
+    retry_dup = client.post(
+        "/api/public/reviews/respond",
+        json={
+            "token": raw_token,
+            "response_type": "request_changes",
+            "client_display_name": "Priya",
+            "comment": "Please clarify sprint 2 deliverable.",
+            "submission_key": "sub-retry-flow",
+            "turnstile_token": "tok-good-3",
+        },
+    )
+    assert retry_dup.status_code == 200
+    assert retry_dup.json()["duplicate"] is True
+    assert len(store._review_responses) == 2
+
+    # 9. Production mode fails closed when Turnstile is disabled OR Redis is unavailable
+    prod_no_ts = _cloud_settings().model_copy(
+        update={
+            "app_env": "production",
+            "turnstile_enabled": False,
+            "upstash_redis_rest_url": "https://example.upstash.io",
+            "upstash_redis_rest_token": "upstash-token",
+            "rate_limit_hmac_secret": "prod-hmac-secret-0123456789abcdef012345",
+            "admin_usage_token": "prod-admin-token-0123456789abcdef01234",
+            "allowed_hosts": "testserver",
+        }
+    )
+    prod_client, _pstore, _ppk, _ = _setup_client(monkeypatch, settings_override=prod_no_ts)
+    # Restore real get_quota_store outage check when Redis is missing in production
+    prod_no_redis = prod_no_ts.model_copy(
+        update={
+            "turnstile_enabled": True,
+            "turnstile_secret_key": "prod-secret",
+            "turnstile_allowed_hostnames": "brief-ready-indol.vercel.app",
+            "upstash_redis_rest_url": "",
+            "upstash_redis_rest_token": "",
+        }
+    )
+    monkeypatch.undo()
+    priv_key2, jwks2 = _make_es256_keypair()
+    monkeypatch.setattr(SupabaseJWTVerifier, "_fetch_jwks", lambda self, force_refresh=False: jwks2)
+    app_no_redis = create_app(prod_no_redis)
+    app_no_redis.dependency_overrides[get_settings] = lambda: prod_no_redis
+    app_no_redis.dependency_overrides[get_cloud_store] = lambda: store
+    fail_redis_res = TestClient(app_no_redis).post(
+        "/api/public/reviews/respond",
+        headers={"CF-Connecting-IP": "198.51.100.10"},
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Should fail closed on missing Redis",
+            "turnstile_token": "tok-good-4",
+        },
+    )
+    assert fail_redis_res.status_code == 503
+    assert fail_redis_res.json()["detail"]["code"] == "QUOTA_STORE_UNAVAILABLE"
+
+    # Production with Redis present (ping=True) + turnstile_enabled=False fails closed 503 TURNSTILE_NOT_CONFIGURED
+    app_no_ts = create_app(prod_no_ts)
+    app_no_ts.dependency_overrides[get_settings] = lambda: prod_no_ts
+    app_no_ts.dependency_overrides[get_cloud_store] = lambda: store
+    monkeypatch.setattr(api_routes, "get_quota_store", lambda _s: InMemoryQuotaStore())
+    fail_ts_res = TestClient(app_no_ts).post(
+        "/api/public/reviews/respond",
+        headers={"CF-Connecting-IP": "198.51.100.10"},
+        json={
+            "token": raw_token,
+            "response_type": "comment",
+            "comment": "Should fail closed when Turnstile disabled in production",
+            "turnstile_token": "tok-good-5",
+        },
+    )
+    assert fail_ts_res.status_code == 503
+    assert fail_ts_res.json()["detail"]["code"] == "TURNSTILE_NOT_CONFIGURED"
+
+
+def test_legacy_turnstile_transition_flag_and_strict_default(monkeypatch, caplog) -> None:
+    import app.services.turnstile as turnstile_mod
+
+    # Default setting must ALWAYS be False
+    assert Settings().turnstile_review_allow_legacy_analyze_transition is False
+
+    def _siteverify_handler(request: httpx.Request) -> httpx.Response:
+        from urllib.parse import parse_qs
+
+        form = parse_qs(request.content.decode("utf-8"))
+        tok = (form.get("response") or [""])[0]
+        if tok.startswith("tok-review"):
+            return httpx.Response(
+                200,
+                json={"success": True, "hostname": "brief-ready-indol.vercel.app", "action": "briefready_review"},
+            )
+        if tok.startswith("tok-legacy"):
+            return httpx.Response(
+                200,
+                json={"success": True, "hostname": "brief-ready-indol.vercel.app", "action": "briefready_analyze"},
+            )
+        if tok.startswith("tok-badhost"):
+            return httpx.Response(
+                200,
+                json={"success": True, "hostname": "evil.example.com", "action": "briefready_analyze"},
+            )
+        return httpx.Response(
+            200,
+            json={"success": True, "hostname": "brief-ready-indol.vercel.app", "action": "other_unrelated_action"},
+        )
+
+    real_httpx_client = httpx.Client
+
+    class _MockHttpxClient:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_httpx_client(transport=httpx.MockTransport(_siteverify_handler))
+
+        def __enter__(self):
+            return self._inner
+
+        def __exit__(self, *args):
+            self._inner.close()
+
+    monkeypatch.setattr(turnstile_mod.httpx, "Client", _MockHttpxClient)
+
+    # 1. Compatibility disabled (default): only briefready_review succeeds; briefready_analyze fails
+    strict_settings = _cloud_settings().model_copy(
+        update={
+            "turnstile_enabled": True,
+            "turnstile_secret_key": "test-cf-secret-key",
+            "turnstile_allowed_hostnames": "brief-ready-indol.vercel.app",
+            "turnstile_expected_action": "briefready_analyze",
+            "turnstile_review_action": "briefready_review",
+            "turnstile_review_allow_legacy_analyze_transition": False,
+        }
+    )
+    strict_client, strict_store, priv_key, _ = _setup_client(monkeypatch, settings_override=strict_settings)
+    token_alice = _seed_rich_project(strict_client, priv_key)
+    raw_token = strict_client.post(
+        "/api/projects/proj-collab-1/review-links",
+        headers={"Authorization": f"Bearer {token_alice}"},
+        json={},
+    ).json()["raw_token"]
+
+    assert (
+        strict_client.post(
+            "/api/public/reviews/respond",
+            json={"token": raw_token, "response_type": "comment", "comment": "New action ok", "turnstile_token": "tok-review-strict"},
+        ).status_code
+        == 200
+    )
+    legacy_denied = strict_client.post(
+        "/api/public/reviews/respond",
+        json={"token": raw_token, "response_type": "comment", "comment": "Legacy rejected", "turnstile_token": "tok-legacy-strict"},
+    )
+    assert legacy_denied.status_code == 403
+    assert legacy_denied.json()["detail"]["code"] == "TURNSTILE_ACTION_MISMATCH"
+    assert len(strict_store._review_responses) == 1
+
+    # 2. Compatibility explicitly enabled: briefready_review + briefready_analyze succeed with warning,
+    #    while unrelated actions, bad hostnames, missing tokens, and replays still fail.
+    transition_settings = strict_settings.model_copy(
+        update={"turnstile_review_allow_legacy_analyze_transition": True}
+    )
+    with caplog.at_level(logging.WARNING):
+        trans_client, trans_store, priv_key2, _ = _setup_client(monkeypatch, settings_override=transition_settings)
+        token_alice2 = _seed_rich_project(trans_client, priv_key2)
+        raw_token2 = trans_client.post(
+            "/api/projects/proj-collab-1/review-links",
+            headers={"Authorization": f"Bearer {token_alice2}"},
+            json={},
+        ).json()["raw_token"]
+
+        assert (
+            trans_client.post(
+                "/api/public/reviews/respond",
+                json={"token": raw_token2, "response_type": "comment", "comment": "Review action ok", "turnstile_token": "tok-review-trans"},
+            ).status_code
+            == 200
+        )
+        assert (
+            trans_client.post(
+                "/api/public/reviews/respond",
+                json={"token": raw_token2, "response_type": "comment", "comment": "Legacy action ok during transition", "turnstile_token": "tok-legacy-trans"},
+            ).status_code
+            == 200
+        )
+    assert "TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION" in caplog.text
+
+    # Replay of legacy token still blocked
+    replay_legacy = trans_client.post(
+        "/api/public/reviews/respond",
+        json={"token": raw_token2, "response_type": "comment", "comment": "Replay blocked", "turnstile_token": "tok-legacy-trans"},
+    )
+    assert replay_legacy.status_code == 403
+    assert replay_legacy.json()["detail"]["code"] == "TURNSTILE_TOKEN_EXPIRED"
+
+    # Unrelated action still rejected
+    unrelated = trans_client.post(
+        "/api/public/reviews/respond",
+        json={"token": raw_token2, "response_type": "comment", "comment": "Other action denied", "turnstile_token": "tok-other-trans"},
+    )
+    assert unrelated.status_code == 403
+    assert unrelated.json()["detail"]["code"] == "TURNSTILE_ACTION_MISMATCH"
+
+    # Bad host & missing token still rejected
+    assert (
+        trans_client.post(
+            "/api/public/reviews/respond",
+            json={"token": raw_token2, "response_type": "comment", "comment": "Bad host", "turnstile_token": "tok-badhost-trans"},
+        ).json()["detail"]["code"]
+        == "TURNSTILE_HOSTNAME_MISMATCH"
+    )
+    assert (
+        trans_client.post(
+            "/api/public/reviews/respond",
+            json={"token": raw_token2, "response_type": "comment", "comment": "No token"},
+        ).json()["detail"]["code"]
+        == "TURNSTILE_TOKEN_MISSING"
+    )
+    assert len(trans_store._review_responses) == 2

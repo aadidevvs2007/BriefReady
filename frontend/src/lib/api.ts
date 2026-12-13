@@ -18,6 +18,7 @@ import type {
   PublicReviewInspectResponse,
   PublicReviewSubmitRequest,
   PublicReviewSubmitResponse,
+  ReviewLinkPreviewResponse,
   SampleRequestPreset,
   UserProfile,
 } from "@/types/analysis";
@@ -329,6 +330,25 @@ export async function listProjectReviewLinks(
       method: "GET",
       headers: authHeaders(accessToken),
       cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function previewProjectReviewLink(
+  accessToken: string,
+  projectId: string,
+  payload: CreateReviewLinkRequest
+): Promise<ReviewLinkPreviewResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/review-links/preview`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
     }
   );
   if (!res.ok) {

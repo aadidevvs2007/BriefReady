@@ -12,6 +12,10 @@ const MIGRATION_002_PATH = path.resolve(
   __dirname,
   "../../supabase/migrations/002_client_review_links.sql"
 );
+const MIGRATION_003_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/003_harden_client_review_permissions.sql"
+);
 
 const USER_A_ID = "11111111-1111-4111-8111-111111111111";
 const USER_B_ID = "22222222-2222-4222-8222-222222222222";
@@ -62,8 +66,10 @@ async function setupSupabasePostgresMock(): Promise<PGlite> {
 
   const migrationSql = readFileSync(MIGRATION_PATH, "utf-8");
   const migration002Sql = readFileSync(MIGRATION_002_PATH, "utf-8");
+  const migration003Sql = readFileSync(MIGRATION_003_PATH, "utf-8");
   await db.exec(migrationSql);
   await db.exec(migration002Sql);
+  await db.exec(migration003Sql);
   return db;
 }
 
@@ -325,15 +331,18 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
   it("can be applied cleanly twice without duplicate object errors", async () => {
     const migrationSql = readFileSync(MIGRATION_PATH, "utf-8");
     const migration002Sql = readFileSync(MIGRATION_002_PATH, "utf-8");
+    const migration003Sql = readFileSync(MIGRATION_003_PATH, "utf-8");
     await expect(db.exec(migrationSql)).resolves.toBeDefined();
     await expect(db.exec(migration002Sql)).resolves.toBeDefined();
+    await expect(db.exec(migration003Sql)).resolves.toBeDefined();
+    await expect(db.exec(migration003Sql)).resolves.toBeDefined();
   });
 
-  it("enforces zero anon/service_role grants, strict owner RLS, and narrow capability RPC rules on client_review_links", async () => {
-    // 1. Verify least-privilege grants on 002 tables
+  it("enforces zero anon/service_role grants, strict owner RLS, column-scoped response updates, and narrow capability RPC rules on client_review_links", async () => {
+    // 1. Verify least-privilege table grants on 002/003 tables
     for (const [tableName, expectedAuthPrivs] of [
       ["client_review_links", ["DELETE", "INSERT", "SELECT", "UPDATE"]],
-      ["client_review_responses", ["SELECT", "UPDATE"]],
+      ["client_review_responses", ["SELECT"]],
     ] as const) {
       const privs = await db.query<{ grantee: string; privilege_type: string }>(`
         select grantee, privilege_type
@@ -352,6 +361,42 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
           .sort()
       ).toEqual([...expectedAuthPrivs]);
     }
+
+    // Verify column-level UPDATE privileges on client_review_responses (ONLY applied_to_ledger, applied_at)
+    const responseColPrivs = await db.query<{
+      grantee: string;
+      column_name: string;
+      privilege_type: string;
+    }>(`
+      select grantee, column_name, privilege_type
+      from information_schema.column_privileges
+      where table_schema = 'public'
+        and table_name = 'client_review_responses'
+        and privilege_type = 'UPDATE'
+        and grantee in ('PUBLIC', 'anon', 'authenticated', 'service_role')
+      order by grantee, column_name;
+    `);
+    expect(responseColPrivs.rows).toEqual([
+      { grantee: "authenticated", column_name: "applied_at", privilege_type: "UPDATE" },
+      { grantee: "authenticated", column_name: "applied_to_ledger", privilege_type: "UPDATE" },
+    ]);
+
+    // Verify RLS and FORCE ROW LEVEL SECURITY remain active on both review tables
+    const reviewRlsFlags = await db.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(`
+      select relname, relrowsecurity, relforcerowsecurity
+      from pg_class
+      where relnamespace = 'public'::regnamespace
+        and relname in ('client_review_links', 'client_review_responses')
+      order by relname;
+    `);
+    expect(reviewRlsFlags.rows).toEqual([
+      { relname: "client_review_links", relrowsecurity: true, relforcerowsecurity: true },
+      { relname: "client_review_responses", relrowsecurity: true, relforcerowsecurity: true },
+    ]);
 
     // Seed Auth Users + Owner Project
     await db.exec(`
@@ -528,6 +573,54 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
       );
       expect(bobUpdate.rows).toEqual([]);
     });
+
+    // Alice (owner) can update applied_to_ledger / applied_at, but CANNOT alter immutable response comment/type
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      const ownerApply = await tx.query<{
+        id: string;
+        applied_to_ledger: boolean;
+      }>(
+        `update public.client_review_responses set applied_to_ledger = true, applied_at = now() returning id, applied_to_ledger;`
+      );
+      expect(ownerApply.rows).toHaveLength(1);
+      expect(ownerApply.rows[0].applied_to_ledger).toBe(true);
+    });
+
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec(
+          `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+        );
+        await tx.query(
+          `update public.client_review_responses set comment = 'Tampered owner edit';`
+        );
+      })
+    ).rejects.toThrow(/permission denied/i);
+
+    // Owner cannot update client_review_links.project_id to another user's project under hardened crl_update_own
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_B_ID}', true); set local role authenticated;`
+      );
+      await tx.exec(`
+        insert into public.projects (id, owner_id, project_name, project_type, snippet, version, readiness_score, state)
+        values ('proj-bob-1', '${USER_B_ID}', 'Bob Project', 'SaaS', 'Spec', 1, 50, '{}'::jsonb);
+      `);
+    });
+
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec(
+          `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+        );
+        await tx.query(
+          `update public.client_review_links set project_id = 'proj-bob-1' where id = 'rev-1';`
+        );
+      })
+    ).rejects.toThrow(/row-level security policy/i);
 
     // 5. Revocation immediately causes public RPCs to return REVIEW_UNAVAILABLE
     await db.transaction(async (tx) => {

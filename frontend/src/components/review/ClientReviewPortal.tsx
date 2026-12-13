@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   FileCheck2,
+  Lock,
   MessageSquare,
   Send,
   ShieldAlert,
@@ -18,6 +19,7 @@ import {
   submitPublicClientReview,
 } from "@/lib/api";
 import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
+import { ScopeSnapshotDocument } from "@/components/review/ScopeSnapshotDocument";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,11 +28,13 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   PublicClientReviewResponseItem,
   PublicReviewInspectResponse,
+  ReviewLinkStoredStatus,
   ReviewResponseType,
   ReviewTargetType,
 } from "@/types/analysis";
 
 const REVIEW_SESSION_STORAGE_KEY = "briefready:review_session_token";
+const REVIEW_TURNSTILE_ACTION = "briefready_review";
 
 function parseFragmentToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -80,6 +84,34 @@ function makeSubmissionKey(): string {
   return `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function formatReviewDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function reviewLinkStatusMeta(status: ReviewLinkStoredStatus): {
+  label: string;
+  variant: "confirmed" | "unclear" | "missing";
+} {
+  switch (status) {
+    case "approved":
+      return { label: "Approved Snapshot", variant: "confirmed" };
+    case "changes_requested":
+      return { label: "Changes Requested", variant: "missing" };
+    case "commented":
+      return { label: "Commented", variant: "unclear" };
+    default:
+      return { label: "Awaiting Your Review", variant: "unclear" };
+  }
+}
+
 export function ClientReviewPortal() {
   const analysisCtx = useOptionalAnalysis();
   const isBackendReady = analysisCtx ? analysisCtx.coreBackendReady : true;
@@ -88,6 +120,8 @@ export function ClientReviewPortal() {
   );
   const turnstileSiteKey =
     process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() || "";
+  const turnstileBlockedByMissingSiteKey =
+    turnstileEnabled && !turnstileSiteKey;
 
   const [token, setToken] = useState<string | null>(null);
   const [tokenChecked, setTokenChecked] = useState(false);
@@ -113,10 +147,21 @@ export function ClientReviewPortal() {
 
   // Hold one submissionKey per composed response attempt so retries do not create duplicates.
   const pendingSubmissionKeyRef = useRef<string | null>(null);
+  const activeTokenRef = useRef<string | null>(null);
+  const inspectSeqRef = useRef(0);
+  const responseCardRef = useRef<HTMLDivElement | null>(null);
+  const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     const readHash = () => {
-      setToken(parseFragmentToken());
+      const nextToken = parseFragmentToken();
+      if (nextToken !== activeTokenRef.current) {
+        activeTokenRef.current = nextToken;
+        inspectSeqRef.current += 1;
+        setReview(null);
+        setLoadError(null);
+      }
+      setToken(nextToken);
       setTokenChecked(true);
     };
     readHash();
@@ -126,12 +171,15 @@ export function ClientReviewPortal() {
 
   const loadReview = useCallback(async () => {
     if (!tokenChecked || !token || !isBackendReady) return;
+    const reqSeq = ++inspectSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const data = await inspectPublicClientReview(token);
+      if (reqSeq !== inspectSeqRef.current) return;
       setReview(data);
     } catch (err) {
+      if (reqSeq !== inspectSeqRef.current) return;
       if (err instanceof ApiError && err.status === 404) {
         try {
           window.sessionStorage.removeItem(REVIEW_SESSION_STORAGE_KEY);
@@ -146,7 +194,9 @@ export function ClientReviewPortal() {
           : "Unable to load this client review link right now."
       );
     } finally {
-      setLoading(false);
+      if (reqSeq === inspectSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [isBackendReady, token, tokenChecked]);
 
@@ -185,10 +235,38 @@ export function ClientReviewPortal() {
     pendingSubmissionKeyRef.current = null;
   }, [responseType, comment, targetValue, clientDisplayName]);
 
+  const handleQuickTarget = useCallback((value: string) => {
+    setTargetValue(value);
+    setResponseType((prev) =>
+      prev === "approve_scope" ? "comment" : prev
+    );
+    responseCardRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+    window.setTimeout(() => {
+      commentInputRef.current?.focus();
+    }, 150);
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !review || submitting || !isBackendReady) return;
     setSubmitError(null);
+
+    if (turnstileBlockedByMissingSiteKey) {
+      setSubmitError(
+        "Human verification is required before submitting feedback, but it is not configured on this page. Please contact the project owner."
+      );
+      return;
+    }
+
+    if (turnstileEnabled && turnstileSiteKey && !turnstileToken) {
+      setSubmitError(
+        "Please complete the human verification check before submitting."
+      );
+      return;
+    }
 
     const trimmedComment = comment.trim();
     if (
@@ -203,13 +281,6 @@ export function ClientReviewPortal() {
       return;
     }
 
-    if (turnstileEnabled && turnstileSiteKey && !turnstileToken) {
-      setSubmitError(
-        "Please complete the human verification check before submitting."
-      );
-      return;
-    }
-
     const [rawType, rawId] = targetValue.split(":", 2);
     const targetItemType = (rawType || "overall") as ReviewTargetType;
     const targetItemId = rawId ? rawId : null;
@@ -218,8 +289,10 @@ export function ClientReviewPortal() {
       pendingSubmissionKeyRef.current = makeSubmissionKey();
     }
 
+    let attemptedNetworkSubmit = false;
     setSubmitting(true);
     try {
+      attemptedNetworkSubmit = true;
       const res = await submitPublicClientReview({
         token,
         response_type: responseType,
@@ -265,7 +338,7 @@ export function ClientReviewPortal() {
           : "Network error while saving your response. You can safely retry."
       );
     } finally {
-      if (turnstileEnabled) {
+      if (turnstileEnabled && attemptedNetworkSubmit) {
         setTurnstileToken(null);
         setTurnstileResetSignal((c) => c + 1);
       }
@@ -273,11 +346,19 @@ export function ClientReviewPortal() {
     }
   };
 
+  const reviewBadge = review ? reviewLinkStatusMeta(review.status) : null;
+  const requiresVerificationCheck = turnstileEnabled && Boolean(turnstileSiteKey);
+  const submitDisabled =
+    submitting ||
+    !isBackendReady ||
+    turnstileBlockedByMissingSiteKey ||
+    (requiresVerificationCheck && !turnstileToken);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Standalone minimal client header */}
+      {/* Standalone minimal client header — never exposes owner workspace navigation */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
               <FileCheck2 className="h-4 w-4" />
@@ -320,7 +401,7 @@ export function ClientReviewPortal() {
               </p>
             </CardContent>
           </Card>
-        ) : loading ? (
+        ) : loading || (!isBackendReady && !loadError) || (token && !review && !loadError) ? (
           <Card>
             <CardContent className="py-10 text-center text-sm text-slate-600">
               Loading shared project snapshot...
@@ -341,253 +422,108 @@ export function ClientReviewPortal() {
           </Card>
         ) : (
           <div className="space-y-6" data-testid="public-client-review-portal">
-            {/* Project Snapshot Header */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-6">
+            {/* A. Review Header */}
+            <section
+              aria-labelledby="client-review-title"
+              className="space-y-4 rounded-xl border border-slate-200 bg-white p-6"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                    Project scope review
+                  </span>
                   <Badge variant="neutral">
                     {review.snapshot_payload.project_type}
                   </Badge>
-                  <Badge
-                    variant={
-                      review.status === "approved"
-                        ? "confirmed"
-                        : review.status === "changes_requested"
-                        ? "missing"
-                        : "unclear"
-                    }
-                    data-testid="public-review-status-badge"
-                  >
-                    {review.status === "approved"
-                      ? "Approved"
-                      : review.status === "changes_requested"
-                      ? "Changes Requested"
-                      : review.status === "commented"
-                      ? "Commented"
-                      : "Awaiting Your Review"}
-                  </Badge>
+                  {reviewBadge && (
+                    <Badge
+                      variant={reviewBadge.variant}
+                      data-testid="public-review-status-badge"
+                    >
+                      {reviewBadge.label}
+                    </Badge>
+                  )}
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
                   <Clock className="h-3.5 w-3.5" />
-                  Expires{" "}
-                  {new Date(review.expires_at).toLocaleDateString(undefined, {
-                    year: "numeric",
-                    month: "short",
-                    day: "numeric",
-                  })}
+                  Shared {formatReviewDate(review.created_at)} · Expires{" "}
+                  {formatReviewDate(review.expires_at)}
                 </span>
               </div>
 
-              <h1 className="text-2xl font-bold tracking-tight text-slate-950">
-                {review.snapshot_payload.project_title}
-              </h1>
+              <div className="space-y-2">
+                <h1
+                  id="client-review-title"
+                  className="text-2xl font-bold tracking-tight text-slate-950"
+                >
+                  {review.snapshot_payload.project_title}
+                </h1>
+                <p className="text-sm leading-relaxed text-slate-600">
+                  Please review the proposed project scope prepared from{" "}
+                  <span className="font-mono font-semibold text-slate-800">
+                    Snapshot v{review.snapshot_version} (#
+                    {review.snapshot_hash.slice(0, 8)})
+                  </span>
+                  . Review link status reflects feedback submitted on this link
+                  only and is tracked separately from final approval of the full
+                  project.
+                </p>
+              </div>
 
-              <p className="text-sm leading-relaxed text-slate-600">
-                You are reviewing snapshot{" "}
-                <span className="font-mono font-semibold text-slate-800">
-                  v{review.snapshot_version} (#
-                  {review.snapshot_hash.slice(0, 8)})
-                </span>
-                . Submitting feedback records your response on this exact
-                snapshot for the project team — this is a recorded review
-                workflow and does not serve as a legally binding electronic
-                signature or contract.
-              </p>
-
-              {review.snapshot_payload.review_instructions && (
-                <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 text-xs text-indigo-950">
-                  <strong className="font-semibold">Owner Note: </strong>
-                  {review.snapshot_payload.review_instructions}
-                </div>
-              )}
+              {/* Client Trust & Security Notice */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-600">
+                <p className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <Lock className="h-3.5 w-3.5 text-slate-600" />
+                  <span>Frozen Snapshot &amp; Private Link Notice</span>
+                </p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-5">
+                  <li>
+                    You are reviewing a frozen snapshot (v
+                    {review.snapshot_version}); comments and approvals apply
+                    strictly to this version.
+                  </li>
+                  <li>
+                    This private link is intended for the designated recipient
+                    and should not be forwarded. Possession of the link grants
+                    view and response access without independent identity
+                    verification.
+                  </li>
+                  <li>
+                    This is a scoping review record, not a legally verified
+                    electronic signature or binding contract.
+                  </li>
+                </ul>
+              </div>
 
               {!review.snapshot_is_latest && (
-                <Alert variant="warning" data-testid="client-outdated-snapshot-alert">
+                <Alert
+                  variant="warning"
+                  data-testid="client-outdated-snapshot-alert"
+                >
                   <div className="flex items-start gap-2 text-xs">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                     <span>
                       <strong>Newer revision exists:</strong> The project owner
-                      made updates after this snapshot was shared. Any approval
-                      or comments submitted here apply strictly to this v
-                      {review.snapshot_version} snapshot (#
-                      {review.snapshot_hash.slice(0, 8)}).
+                      made updates after this snapshot was shared. This page
+                      displays frozen v{review.snapshot_version} (#
+                      {review.snapshot_hash.slice(0, 8)}), not the latest
+                      project scope; ask the owner for an updated link if you
+                      need to review newer changes.
                     </span>
                   </div>
                 </Alert>
               )}
-            </div>
+            </section>
 
-            {/* Project Overview & Objectives */}
-            <Card>
-              <CardHeader className="py-4">
-                <CardTitle>1. Project Overview</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-sm leading-relaxed text-slate-700">
-                <p>{review.snapshot_payload.project_overview}</p>
-                {review.snapshot_payload.project_objectives.length > 0 && (
-                  <div className="pt-1">
-                    <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Project Objectives
-                    </p>
-                    <ul className="list-disc space-y-1 pl-5 text-sm">
-                      {review.snapshot_payload.project_objectives.map((obj, idx) => (
-                        <li key={idx}>{obj}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+            {/* B–F. Shared Project Scope Document */}
+            <ScopeSnapshotDocument
+              snapshot={review.snapshot_payload}
+              snapshotVersion={review.snapshot_version}
+              onSelectTarget={handleQuickTarget}
+            />
 
-            {/* Shared Requirements */}
-            <Card>
-              <CardHeader className="py-4">
-                <CardTitle>
-                  2. Shared Scope &amp; Requirements (
-                  {review.snapshot_payload.requirements.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {review.snapshot_payload.requirements.length === 0 ? (
-                  <p className="text-sm text-slate-500">
-                    No individual requirements selected for this review package.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {review.snapshot_payload.requirements.map((req) => (
-                      <div
-                        key={req.id}
-                        className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 text-sm"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-900">
-                            <span className="mr-1.5 font-mono text-xs text-slate-500">
-                              {req.id}
-                            </span>
-                            {req.title}
-                          </span>
-                          <Badge
-                            variant={
-                              req.status === "CONFIRMED"
-                                ? "confirmed"
-                                : req.status === "MISSING"
-                                ? "missing"
-                                : "unclear"
-                            }
-                          >
-                            {req.status}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                          {req.description}
-                        </p>
-                        {req.evidence_quote && (
-                          <p className="mt-1.5 border-l-2 border-indigo-300 pl-2 text-xs italic text-slate-600">
-                            &ldquo;{req.evidence_quote}&rdquo;
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Shared Deliverables */}
-            <Card>
-              <CardHeader className="py-4">
-                <CardTitle>
-                  3. Shared Deliverables (
-                  {review.snapshot_payload.deliverables.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {review.snapshot_payload.deliverables.length === 0 ? (
-                  <p className="text-sm text-slate-500">
-                    No deliverables included in this review snapshot.
-                  </p>
-                ) : (
-                  <ul className="space-y-2 text-sm">
-                    {review.snapshot_payload.deliverables.map((del) => (
-                      <li
-                        key={del.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3.5 py-2.5"
-                      >
-                        <div>
-                          <span className="mr-1.5 font-mono text-xs text-slate-500">
-                            {del.id}
-                          </span>
-                          <span className="font-medium text-slate-900">
-                            {del.title}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {typeof del.estimated_hours === "number" && (
-                            <span className="text-xs text-slate-600">
-                              {del.estimated_hours} est. hrs
-                            </span>
-                          )}
-                          <Badge
-                            variant={del.confirmed ? "confirmed" : "unclear"}
-                          >
-                            {del.status_label}
-                          </Badge>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Decisions for Client Input */}
-            {review.snapshot_payload.decisions_for_review.length > 0 && (
-              <Card>
-                <CardHeader className="py-4">
-                  <CardTitle>
-                    4. Decisions Requiring Confirmation (
-                    {review.snapshot_payload.decisions_for_review.length})
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2.5">
-                  {review.snapshot_payload.decisions_for_review.map((dec) => (
-                    <div
-                      key={dec.id}
-                      className="rounded-lg border border-slate-200 p-3.5 text-sm"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
-                          <span className="mr-1.5 font-mono text-xs text-slate-500">
-                            {dec.id}
-                          </span>
-                          {dec.title}
-                        </span>
-                        <Badge
-                          variant={
-                            dec.status === "Confirmed" ? "confirmed" : "unclear"
-                          }
-                        >
-                          {dec.status}
-                        </Badge>
-                      </div>
-                      {dec.clarification_question && (
-                        <p className="mt-1 text-xs text-slate-700">
-                          <strong>Question:</strong> {dec.clarification_question}
-                        </p>
-                      )}
-                      {dec.client_response && (
-                        <p className="mt-1 text-xs text-emerald-900">
-                          <strong>Recorded Response:</strong>{" "}
-                          {dec.client_response}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Client Response Form */}
+            {/* G. Client Response Area */}
+            <div ref={responseCardRef}>
             <Card className="border-indigo-200">
               <CardHeader className="border-b border-slate-100 py-4">
                 <CardTitle className="flex items-center gap-2">
@@ -624,46 +560,72 @@ export function ClientReviewPortal() {
                   </Alert>
                 )}
 
+                {turnstileBlockedByMissingSiteKey && (
+                  <Alert
+                    variant="warning"
+                    data-testid="review-turnstile-config-warning"
+                  >
+                    <div className="flex items-start gap-2 text-xs">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <span>
+                        Human verification is required before sending feedback,
+                        but verification is not configured on this page right
+                        now. You can continue reading the full project scope
+                        above; please ask the project owner to verify the site
+                        configuration.
+                      </span>
+                    </div>
+                  </Alert>
+                )}
+
                 <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div
+                    role="group"
+                    aria-label="Review response action"
+                    className="grid gap-2.5 sm:grid-cols-3"
+                  >
                     {(
                       [
                         {
                           value: "approve_scope",
-                          label: "Approve Scope",
-                          desc: `Confirms exact v${review.snapshot_version} snapshot`,
+                          label: "Approve scope",
+                          desc: `Confirms this frozen v${review.snapshot_version} snapshot as written`,
                         },
                         {
                           value: "request_changes",
-                          label: "Request Changes",
-                          desc: "Requires written explanation",
+                          label: "Request changes",
+                          desc: "Flags adjustments needed before kickoff (note required)",
                         },
                         {
                           value: "comment",
-                          label: "Comment / Question",
-                          desc: "General or item feedback",
+                          label: "Leave a comment",
+                          desc: "Asks a question or answers a specific item (note required)",
                         },
                       ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-testid={`review-choice-${opt.value}`}
-                        onClick={() => setResponseType(opt.value)}
-                        className={`rounded-lg border p-3 text-left transition-colors ${
-                          responseType === opt.value
-                            ? "border-indigo-600 bg-indigo-50/70"
-                            : "border-slate-200 bg-white hover:bg-slate-50"
-                        }`}
-                      >
-                        <p className="text-xs font-semibold text-slate-900">
-                          {opt.label}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-600">
-                          {opt.desc}
-                        </p>
-                      </button>
-                    ))}
+                    ).map((opt) => {
+                      const active = responseType === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`review-choice-${opt.value}`}
+                          onClick={() => setResponseType(opt.value)}
+                          className={`rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                            active
+                              ? "border-indigo-600 bg-indigo-50/70"
+                              : "border-slate-200 bg-white hover:bg-slate-50"
+                          }`}
+                        >
+                          <p className="text-xs font-semibold text-slate-900">
+                            {opt.label}
+                          </p>
+                          <p className="mt-1 text-xs leading-snug text-slate-600">
+                            {opt.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -681,7 +643,7 @@ export function ClientReviewPortal() {
                         value={clientDisplayName}
                         onChange={(e) => setClientDisplayName(e.target.value)}
                         placeholder="e.g., Priya Nair (Project Sponsor)"
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
                       />
                     </div>
                     <div>
@@ -689,13 +651,13 @@ export function ClientReviewPortal() {
                         htmlFor="client-target-item"
                         className="mb-1 block text-xs font-semibold text-slate-700"
                       >
-                        Related Item (Optional)
+                        Related Scope Item (Optional)
                       </label>
                       <select
                         id="client-target-item"
                         value={targetValue}
                         onChange={(e) => setTargetValue(e.target.value)}
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
                       >
                         {targetOptions.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -718,6 +680,7 @@ export function ClientReviewPortal() {
                         : "Comment or Question (Required)"}
                     </label>
                     <Textarea
+                      ref={commentInputRef}
                       id="client-review-comment"
                       rows={3}
                       maxLength={4000}
@@ -732,17 +695,26 @@ export function ClientReviewPortal() {
                   </div>
 
                   {turnstileEnabled && turnstileSiteKey && (
-                    <TurnstileWidget
-                      siteKey={turnstileSiteKey}
-                      resetSignal={turnstileResetSignal}
-                      onTokenChange={setTurnstileToken}
-                    />
+                    <div className="space-y-1.5">
+                      <TurnstileWidget
+                        siteKey={turnstileSiteKey}
+                        action={REVIEW_TURNSTILE_ACTION}
+                        resetSignal={turnstileResetSignal}
+                        onTokenChange={setTurnstileToken}
+                      />
+                      {!turnstileToken && (
+                        <p className="text-xs text-slate-600">
+                          Complete the verification check above to enable
+                          submission.
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   <Button
                     type="submit"
                     data-testid="submit-client-review-btn"
-                    disabled={submitting || !isBackendReady}
+                    disabled={submitDisabled}
                     className="gap-2"
                   >
                     <Send className="h-4 w-4" />
@@ -750,15 +722,16 @@ export function ClientReviewPortal() {
                       {submitting
                         ? "Submitting Response..."
                         : responseType === "approve_scope"
-                        ? "Submit Scope Approval"
+                        ? "Approve Scope"
                         : responseType === "request_changes"
-                        ? "Submit Change Request"
-                        : "Submit Comment"}
+                        ? "Request Changes"
+                        : "Leave Comment"}
                     </span>
                   </Button>
                 </form>
               </CardContent>
             </Card>
+            </div>
 
             {/* Recorded Feedback History on This Link */}
             {review.responses.length > 0 && (
@@ -794,12 +767,14 @@ export function ClientReviewPortal() {
                             </Badge>
                           )}
                         </div>
-                        <span className="text-slate-500">
+                        <span className="text-[11px] text-slate-500">
                           {new Date(item.created_at).toLocaleString()}
                         </span>
                       </div>
                       {item.comment && (
-                        <p className="mt-1 text-slate-700">{item.comment}</p>
+                        <p className="mt-1.5 whitespace-pre-wrap text-slate-700">
+                          {item.comment}
+                        </p>
                       )}
                     </div>
                   ))}

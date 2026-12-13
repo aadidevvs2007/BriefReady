@@ -50,6 +50,7 @@ from app.schemas.reviews import (
     PublicReviewInspectResponse,
     PublicReviewSubmitRequest,
     PublicReviewSubmitResponse,
+    ReviewLinkPreviewResponse,
 )
 from app.services.analyzer import assemble_analysis_response, run_analysis_pipeline
 from app.services.auth import AuthenticatedUser, require_authenticated_user
@@ -253,6 +254,7 @@ def analyze_project_request(
             client_ip=client_ip,
             settings=settings,
             store=store,
+            expected_action=settings.turnstile_expected_action,
         )
     except QuotaStoreUnavailableError as exc:
         raise HTTPException(
@@ -970,6 +972,39 @@ def list_project_review_links(
 
 
 @router.post(
+    "/api/projects/{project_id}/review-links/preview",
+    response_model=ReviewLinkPreviewResponse,
+)
+def preview_project_review_link(
+    project_id: str,
+    payload: CreateReviewLinkRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+    store: BaseProjectStore = Depends(get_cloud_store),
+    settings: Settings = Depends(get_settings),
+) -> ReviewLinkPreviewResponse:
+    """Preview the exact allowlisted client-facing snapshot without creating a share link."""
+    _enforce_project_rate_limit(request, settings)
+    try:
+        return store.preview_review_link(current_user, project_id, payload)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "PROJECT_NOT_FOUND", "message": str(exc)},
+        ) from exc
+    except ProjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROJECT_FORBIDDEN", "message": str(exc)},
+        ) from exc
+    except ProjectStoreUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "CLOUD_STORAGE_UNAVAILABLE", "message": str(exc)},
+        ) from exc
+
+
+@router.post(
     "/api/projects/{project_id}/review-links",
     response_model=CreateReviewLinkResponse,
     status_code=status.HTTP_201_CREATED,
@@ -1137,12 +1172,21 @@ def submit_public_client_review_feedback(
         limit_per_minute=settings.public_review_writes_per_minute,
     )
 
+    review_allowed_actions = [settings.turnstile_review_action]
+    if settings.turnstile_review_allow_legacy_analyze_transition:
+        logger.warning(
+            "TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION is enabled: /api/public/reviews/respond temporarily accepts legacy action alongside review action."
+        )
+        review_allowed_actions.append(settings.turnstile_expected_action)
+
     try:
         verify_turnstile_token(
             token=payload.turnstile_token,
             client_ip=client_ip,
             settings=settings,
             store=quota_store,
+            expected_action=settings.turnstile_review_action,
+            allowed_actions=review_allowed_actions,
         )
     except QuotaStoreUnavailableError as exc:
         raise HTTPException(

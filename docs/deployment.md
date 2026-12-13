@@ -25,7 +25,10 @@ Current production architecture:
 2. Click **Add Widget**, choose **Managed** mode, and add your exact frontend hostnames under **Hostname Management** (for example, `brief-ready-indol.vercel.app` and `localhost` for testing).
 3. Copy the **Site Key** (`NEXT_PUBLIC_TURNSTILE_SITE_KEY`) and **Secret Key** (`TURNSTILE_SECRET_KEY`).
 4. Set `TURNSTILE_ALLOWED_HOSTNAMES` on Render to match your exact allowed hostnames (for example, `brief-ready-indol.vercel.app`).
-5. Keep `TURNSTILE_EXPECTED_ACTION=briefready_analyze`.
+5. Set separate expected actions for analysis vs. public client reviews:
+   - `TURNSTILE_EXPECTED_ACTION=briefready_analyze`
+   - `TURNSTILE_REVIEW_ACTION=briefready_review`
+   - `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` *(set `true` **only** during Step B of the Turnstile action transition rollout below, then set back to `false` immediately after Step C)*
 
 ---
 
@@ -70,11 +73,17 @@ Current production architecture:
    - `TURNSTILE_SECRET_KEY=<your-turnstile-secret>`
    - `TURNSTILE_ALLOWED_HOSTNAMES=brief-ready-indol.vercel.app`
    - `TURNSTILE_EXPECTED_ACTION=briefready_analyze`
+   - `TURNSTILE_REVIEW_ACTION=briefready_review`
+   - `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` *(set `true` **only** during Step B of the Turnstile action transition rollout below, then set back to `false` immediately after Step C)*
    - `ADMIN_USAGE_TOKEN=<generated-admin-token>`
    - `FRONTEND_ORIGIN=https://brief-ready-indol.vercel.app`
    - `ALLOWED_HOSTS=briefready-j8gb.onrender.com`
    - `TRUST_PROXY_HEADERS=true`
-3. Verify `https://briefready-j8gb.onrender.com/health` returns `200` and `/ready` returns `200` with `"ready": true` (note: `/docs` returns `404` when `APP_ENV=production`).
+   - `SUPABASE_URL=https://<project-ref>.supabase.co`
+   - `SUPABASE_PUBLISHABLE_KEY=<supabase-publishable-key>`
+   - `PUBLIC_REVIEW_READS_PER_MINUTE=30`
+   - `PUBLIC_REVIEW_WRITES_PER_MINUTE=10`
+3. Verify `https://briefready-j8gb.onrender.com/health` returns `200` and `/ready` returns `200` with `"ready": true` (note: `/docs` returns `404` when `APP_ENV=production`). Also apply Supabase migrations in exact order (`001_init_profiles_and_projects.sql`, `002_client_review_links.sql`, `003_harden_client_review_permissions.sql`) as detailed in [`docs/supabase-setup.md`](./supabase-setup.md).
 
 ---
 
@@ -83,6 +92,52 @@ Current production architecture:
 1. Import the GitHub repository in Vercel and set **Root Directory** to `frontend`.
 2. Set ONLY public frontend environment variables in Vercel:
    - `NEXT_PUBLIC_API_BASE_URL=https://briefready-j8gb.onrender.com`
-   - `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<your-turnstile-site-key>`
+   - `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<public-cloudflare-site-key>`
+   - `NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co`
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<supabase-publishable-key>`
 3. Never place `GEMINI_API_KEY`, `TURNSTILE_SECRET_KEY`, `UPSTASH_REDIS_REST_TOKEN`, `RATE_LIMIT_HMAC_SECRET`, or `ADMIN_USAGE_TOKEN` in Vercel environment variables.
 4. Confirm `https://brief-ready-indol.vercel.app` loads `/workspace`, displays `Gemini Ready`, completes Turnstile verification, and runs end-to-end `/api/analyze` cleanly against Oregon.
+
+---
+
+## Step 6 — Controlled Turnstile Action Transition Rollout & Rollback
+
+When upgrading a live production deployment where the previous frontend still emits `briefready_analyze` on `/review` while the new backend expects `briefready_review` on `POST /api/public/reviews/respond`, follow this exact rollout sequence:
+
+> [!NOTE]
+> `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION` defaults to `false`, applies **only** to `POST /api/public/reviews/respond` (never `/api/analyze`), and preserves all Cloudflare Siteverify, hostname, and Redis replay checks. Compatibility prevents an action-mismatch outage between the backend and frontend updates, but it does **not** guarantee zero downtime from provider container restarts or independent deployment failures.
+
+### Step A — Database
+- Confirm migrations `001_init_profiles_and_projects.sql` and `002_client_review_links.sql` are already applied and live hardening is intact.
+- Apply `supabase/migrations/003_harden_client_review_permissions.sql` in Supabase SQL Editor when appropriate (it is idempotent and reasserts the hardened `crl_update_own` policy and column-level `UPDATE (applied_to_ledger, applied_at)` grants).
+
+### Step B — Render Oregon first
+Deploy the updated backend to `briefready-api-oregon` with:
+- `TURNSTILE_EXPECTED_ACTION=briefready_analyze`
+- `TURNSTILE_REVIEW_ACTION=briefready_review`
+- `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=true`
+
+Verify `GET https://briefready-j8gb.onrender.com/health` (`200`) and `GET /ready` (`200`). During this window:
+- Existing old-frontend review tokens (`briefready_analyze`) still work on `/api/public/reviews/respond`.
+- New-frontend review tokens (`briefready_review`) also work on `/api/public/reviews/respond`.
+- `POST /api/analyze` strictly continues accepting **only** `briefready_analyze`.
+
+### Step C — Vercel second
+Deploy the updated frontend (`brief-ready-indol.vercel.app`) with `NEXT_PUBLIC_TURNSTILE_SITE_KEY=<public-cloudflare-site-key>`. Verify:
+- The `/review` Turnstile widget renders with `action="briefready_review"`.
+- A test client-review submission succeeds cleanly end-to-end.
+- Normal `/workspace` analysis (`POST /api/analyze`) continues succeeding.
+
+### Step D — Disable compatibility immediately
+Once the updated frontend is verified live, immediately set on Render Oregon:
+- `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` *(or unset the variable, as its default is `false`)*
+
+Wait for Render to restart, then verify:
+- New `briefready_review` review tokens succeed on `/api/public/reviews/respond`.
+- Legacy `briefready_analyze` tokens are rejected with `403 TURNSTILE_ACTION_MISMATCH` on `/api/public/reviews/respond`.
+- `briefready_analyze` remains valid on `/api/analyze`, while `briefready_review` is rejected on `/api/analyze`.
+
+### Rollback Procedure
+If Vercel must temporarily be rolled back to the older frontend build **after** Step D has disabled compatibility:
+1. First set `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=true` on Render Oregon and wait for the backend restart before/while rolling back Vercel so legacy review links do not break.
+2. Once a corrected frontend emitting `briefready_review` is re-deployed and verified, set `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` again immediately.

@@ -1,8 +1,10 @@
 import React from "react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { AnalysisProvider, useAnalysis } from "@/contexts/AnalysisContext";
+import { RequestWorkspace } from "@/components/intake/RequestWorkspace";
 import { EditableBriefView } from "@/components/brief/EditableBriefView";
+import { ClientReviewSharePanel } from "@/components/brief/ClientReviewSharePanel";
 import { ClientReviewPortal } from "@/components/review/ClientReviewPortal";
 
 function CloudProjectLoader({ projectId }: { projectId: string }) {
@@ -185,10 +187,17 @@ function makeProjectState(id = "anl_review_1"): PersistedProjectState {
 describe("Improvement 3: Client Review Portal & Owner Sharing UI", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     window.localStorage.clear();
     window.sessionStorage.clear();
     window.location.hash = "";
+    delete window.turnstile;
     currentAuthMock = mockAuthState;
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    delete window.turnstile;
   });
 
   it("blocks local-only projects from generating fake cloud review links", async () => {
@@ -850,5 +859,754 @@ describe("Improvement 3: Client Review Portal & Owner Sharing UI", () => {
       expect(screen.getByText(/cloud storage sync did not complete/i)).toBeInTheDocument();
     });
     expect(markedAppliedCalls).toBe(0);
+  });
+
+  it("enforces distinct Turnstile actions (briefready_analyze vs briefready_review), resets on failure, and preserves submission_key across retries", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "1x00000000000000000000AA");
+
+    const renderedActions: string[] = [];
+    const callbacks = new Map<string, (tok: string) => void>();
+    const resetCalls: string[] = [];
+    window.turnstile = {
+      render: (_el, options) => {
+        const id = `widget_${renderedActions.length + 1}`;
+        renderedActions.push(options.action || "");
+        if (options.callback) callbacks.set(id, options.callback);
+        return id;
+      },
+      reset: (id) => {
+        if (id) resetCalls.push(id);
+      },
+      remove: () => {},
+    };
+
+    const healthWithTurnstile = () =>
+      new Response(
+        JSON.stringify({
+          status: "ok",
+          service: "BriefReady API",
+          version: "0.2.0",
+          gemini_configured: true,
+          gemini_model: "gemini-3.5-flash-lite",
+          turnstile_enabled: true,
+          turnstile_ready: true,
+        }),
+        { status: 200 }
+      );
+
+    // 1. Analysis workspace widget still uses briefready_analyze
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) return Promise.resolve(healthWithTurnstile());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/samples")) return Promise.resolve(new Response("[]", { status: 200 }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <RequestWorkspace />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("turnstile-container")).toHaveAttribute(
+        "data-turnstile-action",
+        "briefready_analyze"
+      );
+    });
+    expect(renderedActions).toContain("briefready_analyze");
+    cleanup();
+
+    // 2. Public ClientReviewPortal inspects WITHOUT Turnstile and submits with briefready_review
+    window.location.hash = "#token=public_turnstile_test_token_123456";
+    const respondBodies: Array<Record<string, unknown>> = [];
+    let attemptNum = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/health")) return Promise.resolve(healthWithTurnstile());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/public/reviews/inspect")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review_id: "rev_ts_1",
+                status: "pending",
+                snapshot_version: 2,
+                snapshot_hash: "a".repeat(64),
+                snapshot_is_latest: true,
+                expires_at: "2026-12-30T00:00:00Z",
+                created_at: "2026-12-12T09:00:00Z",
+                latest_response_at: null,
+                snapshot_payload: {
+                  project_title: "Turnstile Review Scope",
+                  project_type: "SaaS",
+                  review_instructions: "Review items carefully.",
+                  project_overview: "Scope overview.",
+                  project_objectives: ["Ship v1"],
+                  requirements: [
+                    {
+                      id: "REQ-001",
+                      title: "SAML Login",
+                      description: "Enterprise SSO",
+                      category: "security",
+                      status: "CONFIRMED",
+                      evidence_quote: "Enterprise SSO login",
+                    },
+                  ],
+                  deliverables: [],
+                  decisions_for_review: [],
+                  constraints_and_deadlines: [],
+                  responsibilities: [],
+                },
+                responses: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/api/public/reviews/respond")) {
+          attemptNum += 1;
+          const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+          respondBodies.push(body);
+          if (attemptNum === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  detail: {
+                    code: "TURNSTILE_TOKEN_EXPIRED",
+                    message: "Verification token expired. Please complete the challenge again.",
+                  },
+                }),
+                { status: 403 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                duplicate: false,
+                review_status: "approved",
+                response: {
+                  id: "resp_ts_1",
+                  review_link_id: "rev_ts_1",
+                  snapshot_hash: "a".repeat(64),
+                  response_type: "approve_scope",
+                  client_display_name: "Priya",
+                  comment: "Confirmed v2 scope.",
+                  target_item_type: "overall",
+                  target_item_id: null,
+                  created_at: "2026-12-12T10:30:00Z",
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <ClientReviewPortal />
+      </AnalysisProvider>
+    );
+
+    // Inspect succeeded and scope rendered without needing Turnstile first
+    await waitFor(() => {
+      expect(screen.getByTestId("public-client-review-portal")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("turnstile-container")).toHaveAttribute(
+      "data-turnstile-action",
+      "briefready_review"
+    );
+    expect(renderedActions).toContain("briefready_review");
+
+    // Submit blocked while challenge token is missing
+    const submitBtn = screen.getByTestId("submit-client-review-btn");
+    expect(submitBtn).toBeDisabled();
+
+    // Complete first Turnstile token & submit -> simulated Turnstile rejection resets widget
+    const reviewWidgetId = `widget_${renderedActions.length}`;
+    callbacks.get(reviewWidgetId)?.("cf_review_tok_1");
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+
+    fireEvent.change(screen.getByLabelText(/Optional Approval Note/i), {
+      target: { value: "Confirmed v2 scope." },
+    });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("client-submit-error")).toHaveTextContent(
+        /Verification token expired/i
+      );
+    });
+    expect(resetCalls).toContain(reviewWidgetId);
+    expect(submitBtn).toBeDisabled();
+
+    // Complete refreshed Turnstile token & retry -> SAME submission_key + NEW turnstile_token
+    callbacks.get(reviewWidgetId)?.("cf_review_tok_2");
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("client-submit-receipt")).toBeInTheDocument();
+    });
+    expect(respondBodies).toHaveLength(2);
+    expect(respondBodies[0].turnstile_token).toBe("cf_review_tok_1");
+    expect(respondBodies[1].turnstile_token).toBe("cf_review_tok_2");
+    expect(respondBodies[0].submission_key).toMatch(/^sub_/);
+    expect(respondBodies[1].submission_key).toBe(respondBodies[0].submission_key);
+  });
+
+  it("shows missing-site-key warning, keeps scope readable, and blocks submit when turnstile_enabled=true without NEXT_PUBLIC_TURNSTILE_SITE_KEY", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "");
+    window.location.hash = "#token=public_missing_sitekey_token_1234";
+    let respondCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                status: "ok",
+                gemini_configured: false,
+                turnstile_enabled: true,
+                turnstile_ready: true,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/public/reviews/inspect")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review_id: "rev_miss_key",
+                status: "pending",
+                snapshot_version: 1,
+                snapshot_hash: "c".repeat(64),
+                snapshot_is_latest: true,
+                expires_at: "2026-12-30T00:00:00Z",
+                created_at: "2026-12-12T09:00:00Z",
+                latest_response_at: null,
+                snapshot_payload: {
+                  project_title: "Readable Scope Despite Missing SiteKey",
+                  project_type: "Web App",
+                  review_instructions: "",
+                  project_overview: "Clients can still read the full frozen scope.",
+                  project_objectives: [],
+                  requirements: [],
+                  deliverables: [],
+                  decisions_for_review: [],
+                  constraints_and_deadlines: [],
+                  responsibilities: [],
+                },
+                responses: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/api/public/reviews/respond")) {
+          respondCalls += 1;
+          return Promise.reject(new Error("Should never submit without site key"));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <ClientReviewPortal />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("public-client-review-portal")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Readable Scope Despite Missing SiteKey")).toBeInTheDocument();
+    expect(screen.getByText("Clients can still read the full frozen scope.")).toBeInTheDocument();
+    expect(screen.getByTestId("review-turnstile-config-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("review-turnstile-config-warning")).not.toHaveTextContent(/expired/i);
+    expect(screen.getByTestId("submit-client-review-btn")).toBeDisabled();
+    expect(respondCalls).toBe(0);
+  });
+
+  it("renders strictly from server inspect payload without leaking local internal project state, and owner preview uses server preview API", async () => {
+    // Seed private local state that must NEVER bleed into ClientReviewPortal
+    const secretState = makeProjectState("anl_local_secret");
+    savePersistedProject(secretState);
+
+    window.location.hash = "#token=public_strict_isolation_token_1234";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) return Promise.resolve(makeHealthOk());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/public/reviews/inspect")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review_id: "rev_iso_1",
+                status: "pending",
+                snapshot_version: 1,
+                snapshot_hash: "d".repeat(64),
+                snapshot_is_latest: true,
+                expires_at: "2026-12-30T00:00:00Z",
+                created_at: "2026-12-12T09:00:00Z",
+                latest_response_at: null,
+                snapshot_payload: {
+                  project_title: "Isolated Server Snapshot Only",
+                  project_type: "Mobile App",
+                  review_instructions: "",
+                  project_overview: "Rendered strictly from server snapshot.",
+                  project_objectives: [],
+                  requirements: [],
+                  deliverables: [],
+                  decisions_for_review: [],
+                  constraints_and_deadlines: [],
+                  responsibilities: [],
+                },
+                responses: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <ClientReviewPortal />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("public-client-review-portal")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Isolated Server Snapshot Only")).toBeInTheDocument();
+    expect(screen.queryByText(/PRIVATE_INTERNAL_NOTE/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI_SUGGESTION/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/REQ-001 revised/i)).not.toBeInTheDocument();
+    cleanup();
+
+    // Now test Owner ClientReviewSharePanel preview endpoint
+    window.location.hash = "";
+    const state = makeProjectState("anl_owner_preview");
+    const serverProject = {
+      id: state.analysis.analysis_id,
+      owner_id: "user-alice",
+      project_name: "Clinic Booking Portal",
+      project_type: "Web Portal",
+      snippet: "Build client booking portal",
+      schema_version: 1,
+      version: 2,
+      readiness_score: 70,
+      readiness_classification: "Ready for Estimation",
+      unresolved_decisions: 0,
+      total_decisions: 1,
+      is_example: false,
+      created_at: "2026-12-12T08:00:00Z",
+      updated_at: "2026-12-12T08:00:00Z",
+      state,
+    };
+    let previewCalled = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/health")) return Promise.resolve(makeHealthOk());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/samples")) return Promise.resolve(new Response("[]", { status: 200 }));
+        if (url.endsWith("/api/projects")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ projects: [serverProject] }), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "GET") {
+          return Promise.resolve(new Response(JSON.stringify(serverProject), { status: 200 }));
+        }
+        if (url.endsWith("/api/brief/rebuild")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                counts: state.analysis.counts,
+                generated_brief: state.analysis.generated_brief,
+                deliverables_checklist: state.checklist,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                current_project_version: 2,
+                review_links: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links/preview`)) {
+          previewCalled += 1;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                snapshot_version: 2,
+                snapshot_hash: "e".repeat(64),
+                snapshot_payload: {
+                  project_title: "Clinic Booking Portal",
+                  project_type: "Web Portal",
+                  review_instructions: "",
+                  project_overview: "Server allowlisted preview overview.",
+                  project_objectives: ["Online scheduling"],
+                  requirements: [],
+                  deliverables: [],
+                  decisions_for_review: [],
+                  constraints_and_deadlines: [],
+                  responsibilities: [],
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <CloudProjectLoader projectId={state.analysis.analysis_id} />
+        <EditableBriefView />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("load-cloud-proj-btn")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByTestId("load-cloud-proj-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("share-for-review-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("share-for-review-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("preview-client-snapshot-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("preview-client-snapshot-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("owner-client-snapshot-preview")).toBeInTheDocument();
+    });
+    expect(previewCalled).toBe(1);
+    expect(screen.getByTestId("owner-client-snapshot-preview")).toHaveTextContent(
+      /Server allowlisted preview overview/i
+    );
+  });
+
+  it("calls all hooks cleanly when ClientReviewSharePanel transitions from analysis=null to a loaded analysis", async () => {
+    const state = makeProjectState("anl_hooks_transition");
+    const serverProject = {
+      id: state.analysis.analysis_id,
+      owner_id: "user-alice",
+      project_name: "Clinic Booking Portal",
+      project_type: "Web Portal",
+      snippet: "Build client booking portal",
+      schema_version: 1,
+      version: 1,
+      readiness_score: 70,
+      readiness_classification: "Ready for Estimation",
+      unresolved_decisions: 0,
+      total_decisions: 1,
+      is_example: false,
+      created_at: "2026-12-12T08:00:00Z",
+      updated_at: "2026-12-12T08:00:00Z",
+      state,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/health")) return Promise.resolve(makeHealthOk());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/samples")) return Promise.resolve(new Response("[]", { status: 200 }));
+        if (url.endsWith("/api/projects")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ projects: [serverProject] }), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "GET") {
+          return Promise.resolve(new Response(JSON.stringify(serverProject), { status: 200 }));
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                current_project_version: 1,
+                review_links: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+      })
+    );
+
+    const consoleErrors: string[] = [];
+    const errSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
+      consoleErrors.push(args.map(String).join(" "));
+    });
+
+    try {
+      // Initial mount has analysis = null (early return), then transitions to non-null analysis
+      render(
+        <AnalysisProvider>
+          <CloudProjectLoader projectId={state.analysis.analysis_id} />
+          <ClientReviewSharePanel />
+        </AnalysisProvider>
+      );
+
+      expect(screen.queryByTestId("client-review-share-panel")).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(screen.getByTestId("load-cloud-proj-btn")).not.toBeDisabled();
+      });
+      fireEvent.click(screen.getByTestId("load-cloud-proj-btn"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("client-review-share-panel")).toBeInTheDocument();
+      });
+
+      expect(
+        consoleErrors.filter((m) => /change in the order of Hooks|rendered more hooks/i.test(m))
+      ).toEqual([]);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("aborts preview and link creation when required cloud sync fails, and succeeds cleanly on retry", async () => {
+    const state = makeProjectState("anl_sync_guard");
+    let serverVersion = 1;
+    let putShouldFail = true;
+    let previewCalls = 0;
+    let createCalls = 0;
+
+    const makeServerProject = (ver: number) => ({
+      id: state.analysis.analysis_id,
+      owner_id: "user-alice",
+      project_name: "Clinic Booking Portal",
+      project_type: "Web Portal",
+      snippet: "Build client booking portal",
+      schema_version: 1,
+      version: ver,
+      readiness_score: 70,
+      readiness_classification: "Ready for Estimation",
+      unresolved_decisions: 0,
+      total_decisions: 1,
+      is_example: false,
+      created_at: "2026-12-12T08:00:00Z",
+      updated_at: "2026-12-12T08:00:00Z",
+      state,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/health")) return Promise.resolve(makeHealthOk());
+        if (url.endsWith("/ready")) return Promise.resolve(makeReadyOk());
+        if (url.endsWith("/api/samples")) return Promise.resolve(new Response("[]", { status: 200 }));
+        if (url.endsWith("/api/projects")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ projects: [makeServerProject(serverVersion)] }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "GET") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeServerProject(serverVersion)), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}`) && method === "PUT") {
+          if (putShouldFail) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  detail: { code: "CLOUD_STORAGE_UNAVAILABLE", message: "Temporary save failure." },
+                }),
+                { status: 503 }
+              )
+            );
+          }
+          serverVersion += 1;
+          return Promise.resolve(
+            new Response(JSON.stringify(makeServerProject(serverVersion)), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links`) && method === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                current_project_version: serverVersion,
+                review_links: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links/preview`)) {
+          previewCalls += 1;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                project_id: state.analysis.analysis_id,
+                snapshot_version: serverVersion,
+                snapshot_hash: "f".repeat(64),
+                snapshot_payload: {
+                  project_title: "Clinic Booking Portal",
+                  project_type: "Web Portal",
+                  review_instructions: "",
+                  project_overview: "Freshly synced preview overview.",
+                  project_objectives: ["Online scheduling"],
+                  requirements: [],
+                  deliverables: [],
+                  decisions_for_review: [],
+                  constraints_and_deadlines: [],
+                  responsibilities: [],
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/projects/${state.analysis.analysis_id}/review-links`) && method === "POST") {
+          createCalls += 1;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                raw_token: "fresh_synced_token_1234567890abcdef",
+                share_fragment_path: "/review#token=fresh_synced_token_1234567890abcdef",
+                review_link: {
+                  id: "rev_synced_1",
+                  project_id: state.analysis.analysis_id,
+                  snapshot_version: serverVersion,
+                  snapshot_hash: "f".repeat(64),
+                  snapshot_is_latest: true,
+                  status: "pending",
+                  effective_status: "pending",
+                  expires_at: "2026-12-30T00:00:00Z",
+                  revoked_at: null,
+                  replaced_by_id: null,
+                  latest_response_at: null,
+                  created_at: "2026-12-12T10:00:00Z",
+                  updated_at: "2026-12-12T10:00:00Z",
+                  snapshot_payload: {
+                    project_title: "Clinic Booking Portal",
+                    project_type: "Web Portal",
+                    review_instructions: "",
+                    project_overview: "Freshly synced preview overview.",
+                    project_objectives: ["Online scheduling"],
+                    requirements: [],
+                    deliverables: [],
+                    decisions_for_review: [],
+                    constraints_and_deadlines: [],
+                    responsibilities: [],
+                  },
+                  responses: [],
+                },
+              }),
+              { status: 201 }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+      })
+    );
+
+    render(
+      <AnalysisProvider>
+        <CloudProjectLoader projectId={state.analysis.analysis_id} />
+        <EditableBriefView />
+      </AnalysisProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("load-cloud-proj-btn")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByTestId("load-cloud-proj-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("share-for-review-btn")).toBeInTheDocument();
+    });
+
+    // Make a local brief edit -> sets cloudSyncStatus to "pending"
+    fireEvent.change(screen.getByLabelText("1. Project Overview"), {
+      target: { value: "Edited unsaved overview text." },
+    });
+
+    fireEvent.click(screen.getByTestId("share-for-review-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("preview-client-snapshot-btn")).toBeInTheDocument();
+    });
+
+    // Failed save must abort preview AND link issuance cleanly without hitting /preview or /review-links
+    fireEvent.click(screen.getByTestId("preview-client-snapshot-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("client-review-share-panel")).toHaveTextContent(
+        /could not be synchronized/i
+      );
+    });
+    expect(previewCalls).toBe(0);
+
+    fireEvent.click(screen.getByTestId("create-review-link-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("client-review-share-panel")).toHaveTextContent(
+        /could not be synchronized/i
+      );
+    });
+    expect(createCalls).toBe(0);
+
+    // Retry succeeds cleanly once cloud save recovers
+    putShouldFail = false;
+    fireEvent.click(screen.getByTestId("preview-client-snapshot-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("owner-client-snapshot-preview")).toBeInTheDocument();
+    });
+    expect(previewCalls).toBe(1);
+
+    fireEvent.click(screen.getByTestId("create-review-link-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("newly-issued-review-link-box")).toBeInTheDocument();
+    });
+    expect(createCalls).toBe(1);
   });
 });

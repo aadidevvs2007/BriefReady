@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Eye,
   ExternalLink,
   Link2,
   Loader2,
@@ -22,8 +23,10 @@ import {
   createProjectReviewLink,
   listProjectReviewLinks,
   markReviewResponseApplied,
+  previewProjectReviewLink,
   revokeProjectReviewLink,
 } from "@/lib/api";
+import { ScopeSnapshotDocument } from "@/components/review/ScopeSnapshotDocument";
 import { useClipboard } from "@/hooks/useClipboard";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +37,7 @@ import type {
   ClientReviewResponseItem,
   OwnerReviewLinkRecord,
   ReviewLinkEffectiveStatus,
+  ReviewLinkPreviewResponse,
 } from "@/types/analysis";
 
 function formatShortDate(iso: string | null | undefined): string {
@@ -108,6 +112,12 @@ export function ClientReviewSharePanel({
   const [selectedDelIds, setSelectedDelIds] = useState<string[]>([]);
   const [selectedDecisionIds, setSelectedDecisionIds] = useState<string[]>([]);
   const [showPreviewCustomization, setShowPreviewCustomization] = useState(false);
+  const [previewData, setPreviewData] =
+    useState<ReviewLinkPreviewResponse | null>(null);
+  const [showClientSnapshotPreview, setShowClientSnapshotPreview] =
+    useState(false);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewStale, setPreviewStale] = useState(false);
 
   const [isCreating, setIsCreating] = useState(false);
   const [savingToCloudFirst, setSavingToCloudFirst] = useState(false);
@@ -153,6 +163,19 @@ export function ClientReviewSharePanel({
     void loadLinks();
   }, [loadLinks]);
 
+  useEffect(() => {
+    if (previewData) {
+      setPreviewStale(true);
+    }
+  }, [
+    selectedReqIds,
+    selectedDelIds,
+    selectedDecisionIds,
+    includeEffortEstimates,
+    reviewInstructions,
+    activeCloudVersion,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const activeLinksCount = useMemo(
     () =>
       reviewLinks.filter(
@@ -164,6 +187,30 @@ export function ClientReviewSharePanel({
 
   if (!analysis) return null;
 
+  const ensureCloudSynced = async (): Promise<boolean> => {
+    if (cloudSyncStatus === "conflict") {
+      setPanelError(
+        "Your latest project edits could not be synchronized because of a cloud version conflict. Resolve the sync conflict above before previewing or issuing a review link."
+      );
+      return false;
+    }
+    if (
+      cloudSyncStatus === "pending" ||
+      cloudSyncStatus === "offline" ||
+      cloudSyncStatus === "error" ||
+      cloudSyncStatus === "saving"
+    ) {
+      const saved = await saveCurrentProjectToCloud();
+      if (!saved) {
+        setPanelError(
+          "Your latest project edits could not be synchronized to cloud storage. Retry saving before previewing or creating a review link."
+        );
+        return false;
+      }
+    }
+    return true;
+  };
+
   const handleSaveCloudNow = async () => {
     setSavingToCloudFirst(true);
     setPanelError(null);
@@ -174,14 +221,52 @@ export function ClientReviewSharePanel({
     }
   };
 
+  const handleLoadClientPreview = async (forceOpen = false) => {
+    if (!accessToken || !isSavedInCloud || !isBackendReady || loadingPreview || isCreating) return;
+    if (showClientSnapshotPreview && !previewStale && !forceOpen) {
+      setShowClientSnapshotPreview(false);
+      return;
+    }
+    setLoadingPreview(true);
+    setPanelError(null);
+    try {
+      if (!(await ensureCloudSynced())) {
+        return;
+      }
+      const res = await previewProjectReviewLink(
+        accessToken,
+        analysis.analysis_id,
+        {
+          expires_in_days: expiresInDays,
+          review_instructions: reviewInstructions.trim(),
+          included_requirement_ids: selectedReqIds,
+          included_deliverable_ids: selectedDelIds,
+          included_decision_ids: selectedDecisionIds,
+          include_effort_estimates: includeEffortEstimates,
+        }
+      );
+      setPreviewData(res);
+      setPreviewStale(false);
+      setShowClientSnapshotPreview(true);
+    } catch (err) {
+      setPanelError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to load client snapshot preview."
+      );
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
   const handleIssueLink = async (revokeExistingActive: boolean) => {
-    if (!accessToken || !isSavedInCloud || !isBackendReady) return;
+    if (!accessToken || !isSavedInCloud || !isBackendReady || isCreating || loadingPreview) return;
     setIsCreating(true);
     setPanelError(null);
     setActionNotice(null);
     try {
-      if (cloudSyncStatus === "pending") {
-        await saveCurrentProjectToCloud();
+      if (!(await ensureCloudSynced())) {
+        return;
       }
       const res = await createProjectReviewLink(
         accessToken,
@@ -437,20 +522,41 @@ export function ClientReviewSharePanel({
                   <p className="text-slate-600">
                     Includes {selectedReqIds.length} requirement(s),{" "}
                     {selectedDelIds.length} deliverable(s), and{" "}
-                    {selectedDecisionIds.length} decision(s). Internal notes,
-                    risk analysis, re-approval flags, and account metadata are
-                    strictly excluded.
+                    {selectedDecisionIds.length} decision(s). Excluded: risk
+                    analysis, contradictions, vague terms, internal notes, AI
+                    suggestions, history, re-approval flags, traceability
+                    graphs, and owner metadata.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewCustomization((v) => !v)}
-                  className="font-semibold text-indigo-700 hover:underline"
-                >
-                  {showPreviewCustomization
-                    ? "Hide snapshot options"
-                    : "Preview & select shared items"}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    data-testid="preview-client-snapshot-btn"
+                    disabled={loadingPreview || !isBackendReady}
+                    onClick={() => void handleLoadClientPreview(false)}
+                    className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline disabled:opacity-50"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>
+                      {loadingPreview
+                        ? "Loading Preview..."
+                        : showClientSnapshotPreview
+                        ? previewStale
+                          ? "Refresh Client Preview"
+                          : "Hide Client Preview"
+                        : "Preview Client View"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewCustomization((v) => !v)}
+                    className="font-semibold text-indigo-700 hover:underline"
+                  >
+                    {showPreviewCustomization
+                      ? "Hide snapshot options"
+                      : "Select shared items"}
+                  </button>
+                </div>
               </div>
 
               {showPreviewCustomization && (
@@ -647,6 +753,67 @@ export function ClientReviewSharePanel({
                 </Button>
               </div>
             </div>
+
+            {showClientSnapshotPreview && previewData && (
+              <div
+                data-testid="owner-client-snapshot-preview"
+                className="space-y-3 rounded-lg border border-indigo-200 bg-slate-50 p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      Exact Client View Preview —{" "}
+                      {previewData.snapshot_payload.project_title}
+                    </p>
+                    <p className="text-slate-600">
+                      Snapshot v{previewData.snapshot_version} · #
+                      {previewData.snapshot_hash.slice(0, 8)} · Built by the
+                      same server allowlist used for public links (
+                      {previewData.snapshot_payload.requirements.length}{" "}
+                      requirement(s),{" "}
+                      {previewData.snapshot_payload.deliverables.length}{" "}
+                      deliverable(s),{" "}
+                      {previewData.snapshot_payload.decisions_for_review.length}{" "}
+                      decision(s)).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {previewStale && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingPreview || !isBackendReady}
+                        onClick={() => void handleLoadClientPreview(true)}
+                      >
+                        Refresh Preview
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setShowClientSnapshotPreview(false)}
+                    >
+                      Close Preview
+                    </Button>
+                  </div>
+                </div>
+
+                {previewStale && (
+                  <Alert variant="warning" className="text-xs">
+                    Selection or project edits changed since this preview loaded.
+                    Click Refresh Preview to sync before creating the link.
+                  </Alert>
+                )}
+
+                <ScopeSnapshotDocument
+                  snapshot={previewData.snapshot_payload}
+                  snapshotVersion={previewData.snapshot_version}
+                  headingLevel="h3"
+                />
+              </div>
+            )}
 
             {/* Persisted Review Links & Client Feedback */}
             <div className="space-y-2.5" data-testid="owner-review-links-list">

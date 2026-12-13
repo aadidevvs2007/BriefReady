@@ -139,6 +139,15 @@ class CreateReviewLinkResponse(BaseModel):
     share_fragment_path: str
 
 
+class ReviewLinkPreviewResponse(BaseModel):
+    """Exact server-built allowlisted snapshot preview before creating a client review link."""
+
+    project_id: str
+    snapshot_version: int
+    snapshot_hash: str
+    snapshot_payload: ClientReviewSnapshotPayload
+
+
 class ProjectReviewLinksListResponse(BaseModel):
     """All client review links and feedback associated with an owned cloud project."""
 

@@ -38,6 +38,7 @@ from app.schemas.reviews import (
     PublicReviewSubmitRequest,
     PublicReviewSubmitResponse,
     ReviewLinkEffectiveStatus,
+    ReviewLinkPreviewResponse,
 )
 from app.services.auth import AuthenticatedUser
 from app.services.review_links import (
@@ -295,6 +296,22 @@ class BaseProjectStore:
         self, user: AuthenticatedUser, project_id: str
     ) -> ProjectReviewLinksListResponse:
         raise NotImplementedError
+
+    def preview_review_link(
+        self,
+        user: AuthenticatedUser,
+        project_id: str,
+        payload: CreateReviewLinkRequest,
+    ) -> ReviewLinkPreviewResponse:
+        """Build the exact allowlisted client snapshot preview without persisting a token."""
+        project = self.get_project(user, project_id)
+        snapshot, snapshot_hash = build_allowlisted_review_snapshot(project, payload)
+        return ReviewLinkPreviewResponse(
+            project_id=project.id,
+            snapshot_version=project.version,
+            snapshot_hash=snapshot_hash,
+            snapshot_payload=snapshot,
+        )
 
     def create_review_link(
         self,

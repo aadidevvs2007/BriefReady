@@ -68,8 +68,8 @@ BriefReady converts messy, ambiguous client project requests into verified requi
 
 9. **Client Review Portal & Persistent Cloud Collaboration (`/brief` Share Action + `/review`)**
    - Inside Stage 5 (**Deliver**), authenticated cloud project owners can preview shared items, issue scoped 256-bit review links (`14`-day default expiry, revocable and replaceable at any time), and track persisted review statuses (`Pending Review`, `Approved`, `Changes Requested`, `Commented`, `Expired`, `Revoked`, plus `Outdated Snapshot` when edits occur later).
-   - Tokens are transmitted via URL fragments (`/review#token=...`) and verified via `POST /api/public/reviews/*` with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. Only SHA-256 `token_hash` values are persisted in PostgreSQL (`supabase/migrations/002_client_review_links.sql`), with zero `anon` direct table privileges.
-   - Unauthenticated clients can **Approve Scope**, **Request Changes** (written reason required), or **Comment / Ask a Question** against an allowlisted immutable snapshot without seeing internal notes, private risks, re-approval flags, or owner PII.
+   - Tokens are transmitted via URL fragments (`/review#token=...`) and verified via `POST /api/public/reviews/*` with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. Only SHA-256 `token_hash` values are persisted in PostgreSQL (`supabase/migrations/002_client_review_links.sql` + `003_harden_client_review_permissions.sql`), with zero `anon` direct table privileges and column-scoped response `UPDATE (applied_to_ledger, applied_at)`.
+   - Unauthenticated clients inspect a frozen, client-readable project scope document without a Turnstile challenge and submit Turnstile-protected feedback (`TURNSTILE_REVIEW_ACTION=briefready_review`) to **Approve Scope**, **Request Changes** (written reason required), or **Leave a Comment** without seeing internal notes, private risks, re-approval flags, or owner PII.
    - Overall scope approval never auto-confirms Decision Ledger items; decision-targeted client feedback must be explicitly reviewed and recorded by the owner into the Decision Ledger.
 
 10. **Integrated Interactive Walkthrough Tutorial (`TutorialPlayer` in `AppShell`)**
@@ -120,7 +120,7 @@ For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
 - **Frontend:** Next.js 15 (`App Router`), React 19, TypeScript, Tailwind CSS, `@supabase/ssr`, `docx`, `unpdf`
 - **Backend:** FastAPI, Pydantic v2, Google Gen AI SDK (`google-genai`), Redis (`redis`), `PyJWT` (`cryptography`)
-- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security & scoped review RPCs via `supabase/migrations/001_init_profiles_and_projects.sql` and `002_client_review_links.sql`)
+- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security, column-level update hardening & scoped review RPCs via `supabase/migrations/001_init_profiles_and_projects.sql`, `002_client_review_links.sql`, and `003_harden_client_review_permissions.sql`)
 - **Testing & CI:** Pytest, Vitest + React Testing Library, Playwright E2E, `tsc --noEmit`, `pip check`, GitHub Actions security & secret scanning
 
 ---

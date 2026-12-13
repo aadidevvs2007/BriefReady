@@ -981,7 +981,9 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
 
     // 2. Invalid/revoked review token renders generic unavailable view cleanly
     await page.goto("/review#token=invalid_or_revoked_capability_token_000");
-    await expect(page.getByTestId("review-unavailable-card")).toBeVisible();
+    await expect(page.getByTestId("review-unavailable-card")).toContainText(
+      /invalid, expired, or has been revoked/i
+    );
     // Clear intentional HTTP 404 console message from Chromium before verifying clean portal usage
     consoleErrors.length = 0;
 
@@ -1506,6 +1508,283 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     await clientCtx.close();
 
     expect(liveGeminiCalls).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("client review Turnstile journey: inspect without CAPTCHA, briefready_review widget action, failure recovery, retry idempotency, and responsive viewports", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const capToken = "e2e_turnstile_review_token_0123456789abcd";
+    const capturedRespondPayloads: Array<Record<string, unknown>> = [];
+    const storedResponses: Array<Record<string, unknown>> = [];
+    const seenKeys = new Map<string, Record<string, unknown>>();
+    let respondAttempt = 0;
+    let currentStatus: "pending" | "approved" | "changes_requested" | "commented" =
+      "pending";
+
+    // Mock Cloudflare Turnstile browser script cleanly at the network boundary
+    await page.route("https://challenges.cloudflare.com/turnstile/**", (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: `
+          window.__turnstileRenderedActions = window.__turnstileRenderedActions || [];
+          window.__turnstileCallbacks = window.__turnstileCallbacks || {};
+          window.__turnstileSeq = 0;
+          window.turnstile = {
+            render: function(_el, opts) {
+              window.__turnstileSeq += 1;
+              var id = "cf_w_" + window.__turnstileSeq;
+              window.__turnstileRenderedActions.push(opts.action || "");
+              window.__turnstileCallbacks[id] = opts.callback;
+              setTimeout(function() {
+                if (opts.callback) opts.callback("e2e_cf_tok_initial");
+              }, 30);
+              return id;
+            },
+            reset: function(id) {
+              var cb = window.__turnstileCallbacks[id];
+              setTimeout(function() {
+                if (cb) cb("e2e_cf_tok_refreshed_" + window.__turnstileSeq);
+              }, 30);
+            },
+            remove: function() {}
+          };
+        `,
+      });
+    });
+
+    await page.route("**/health", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "ok",
+          service: "BriefReady API",
+          version: "0.2.0",
+          gemini_configured: false,
+          turnstile_enabled: true,
+          turnstile_ready: true,
+        }),
+      })
+    );
+
+    await page.route("**/ready", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ready: true,
+          app_env: "test",
+          checks: { turnstile_ready: true, redis_reachable: true },
+          issues: [],
+        }),
+      })
+    );
+
+    await page.route("**/api/public/reviews/inspect", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          review_id: "rev_ts_e2e_1",
+          status: currentStatus,
+          snapshot_version: 2,
+          snapshot_hash: "d".repeat(64),
+          snapshot_is_latest: true,
+          expires_at: "2026-12-30T00:00:00Z",
+          created_at: "2026-12-12T09:00:00Z",
+          latest_response_at: null,
+          snapshot_payload: {
+            project_title: "Patient Intake Portal",
+            project_type: "Healthcare Web App",
+            review_instructions: "Confirm appointment intake scope and answer DEC-001.",
+            project_overview: "Secure patient intake form and appointment notifications.",
+            project_objectives: ["Online intake workflow"],
+            requirements: [
+              {
+                id: "REQ-001",
+                title: "Patient Intake Form",
+                description: "Collect contact details and visit reason.",
+                category: "functional",
+                status: "CONFIRMED",
+                evidence_quote: "patient intake form with contact details",
+              },
+            ],
+            deliverables: [
+              {
+                id: "DEL-001",
+                title: "Intake Form Module",
+                status_label: "Confirmed",
+                confirmed: true,
+                estimated_hours: 12,
+              },
+            ],
+            decisions_for_review: [
+              {
+                id: "DEC-001",
+                title: "Reminder Channel",
+                category: "Notifications",
+                status: "Awaiting Client",
+                clarification_question: "Send SMS or email reminders in Phase 1?",
+                decision_summary: "Pending channel selection.",
+                client_response: "",
+              },
+            ],
+            constraints_and_deadlines: ["HIPAA-conscious data minimization in intake"],
+            responsibilities: ["Clinic provides reminder copy"],
+          },
+          responses: storedResponses,
+        }),
+      })
+    );
+
+    await page.route("**/api/public/reviews/respond", async (route) => {
+      respondAttempt += 1;
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      capturedRespondPayloads.push(body);
+
+      if (respondAttempt === 1) {
+        return route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: {
+              code: "TURNSTILE_TOKEN_EXPIRED",
+              message: "Verification expired. Please retry after the refreshed check.",
+            },
+          }),
+        });
+      }
+
+      const key = String(body.submission_key || "");
+      if (key && seenKeys.has(key)) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ok: true,
+            duplicate: true,
+            review_status: currentStatus,
+            response: seenKeys.get(key),
+          }),
+        });
+      }
+
+      const respType = String(body.response_type || "comment");
+      currentStatus =
+        respType === "approve_scope"
+          ? "approved"
+          : respType === "request_changes"
+          ? "changes_requested"
+          : currentStatus === "pending"
+          ? "commented"
+          : currentStatus;
+
+      const created = {
+        id: `resp_ts_e2e_${storedResponses.length + 1}`,
+        review_link_id: "rev_ts_e2e_1",
+        snapshot_hash: "d".repeat(64),
+        response_type: respType,
+        client_display_name: String(body.client_display_name || ""),
+        comment: String(body.comment || ""),
+        target_item_type: String(body.target_item_type || "overall"),
+        target_item_id: (body.target_item_id as string | null) ?? null,
+        created_at: "2026-12-12T12:00:00Z",
+      };
+      storedResponses.push(created);
+      if (key) seenKeys.set(key, created);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          duplicate: false,
+          review_status: currentStatus,
+          response: created,
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/review#token=${capToken}`);
+
+    await expect(page.getByTestId("public-client-review-portal")).toBeVisible();
+    await expect(page.getByText("From the original request:")).toBeVisible();
+    await expect(page.getByText("12 est. hrs")).toBeVisible();
+
+    // Turnstile widget uses review-specific action
+    await expect(page.getByTestId("turnstile-container")).toHaveAttribute(
+      "data-turnstile-action",
+      "briefready_review"
+    );
+    const widgetActions = await page.evaluate(
+      () => (window as unknown as { __turnstileRenderedActions?: string[] }).__turnstileRenderedActions ?? []
+    );
+    expect(widgetActions).toContain("briefready_review");
+
+    // Leave a comment targeted at DEC-001; first attempt fails Turnstile, retry recovers with SAME submission_key
+    await page.getByRole("button", { name: /Answer DEC-001/i }).click();
+    await page.locator("#client-display-name").fill("Dr. Asha Rao");
+    await page.locator("#client-review-comment").fill("Use email reminders in Phase 1.");
+
+    const submitBtn = page.getByTestId("submit-client-review-btn");
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
+
+    await expect(page.getByTestId("client-submit-error")).toContainText(/Verification expired/i);
+    // Clear intentional HTTP 403 console error from Chromium's simulated Turnstile challenge failure
+    consoleErrors.length = 0;
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
+
+    await expect(page.getByTestId("client-submit-receipt")).toBeVisible();
+    expect(capturedRespondPayloads).toHaveLength(2);
+    expect(capturedRespondPayloads[0].turnstile_token).toBe("e2e_cf_tok_initial");
+    expect(String(capturedRespondPayloads[1].turnstile_token)).toMatch(/^e2e_cf_tok_refreshed_/);
+    expect(capturedRespondPayloads[1].submission_key).toBe(
+      capturedRespondPayloads[0].submission_key
+    );
+    expect(storedResponses).toHaveLength(1);
+
+    // Request changes & Approve scope flows also succeed with refreshed Turnstile tokens
+    await page.getByTestId("review-choice-request_changes").click();
+    await page.locator("#client-review-comment").fill("Clarify reminder opt-out wording.");
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
+    await expect(page.getByTestId("public-review-status-badge")).toContainText("Changes Requested");
+
+    await page.getByTestId("review-choice-approve_scope").click();
+    await page.locator("#client-review-comment").fill("Approved after wording update.");
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
+    await expect(page.getByTestId("public-review-status-badge")).toContainText("Approved Snapshot");
+    expect(storedResponses).toHaveLength(3);
+
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(100);
+      const hasOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
