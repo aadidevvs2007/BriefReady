@@ -2,11 +2,14 @@
 
 import hashlib
 import hmac
-from typing import Optional
+from typing import Optional, Sequence
 import httpx
 
 from app.core.config import Settings, validate_turnstile_configuration
+from app.core.logging import get_logger
 from app.services.quota_store import QuotaStore, utc_date_str
+
+logger = get_logger("briefready.turnstile")
 
 
 CLOUDFLARE_SITEVERIFY_URL = (
@@ -47,6 +50,8 @@ def verify_turnstile_token(
     client_ip: Optional[str],
     settings: Settings,
     store: QuotaStore,
+    expected_action: Optional[str] = None,
+    allowed_actions: Optional[Sequence[str]] = None,
     http_client: Optional[httpx.Client] = None,
 ) -> None:
     """Verify a Cloudflare Turnstile token via Siteverify and enforce atomic replay protection."""
@@ -133,13 +138,37 @@ def verify_turnstile_token(
         )
 
     action = str(payload.get("action", "")).strip()
-    expected_action = settings.turnstile_expected_action.strip()
-    if expected_action and action != expected_action:
+    if allowed_actions is not None:
+        resolved_allowed_actions = [
+            item.strip() for item in allowed_actions if item and item.strip()
+        ]
+    else:
+        single_expected = (
+            expected_action
+            if expected_action is not None
+            else settings.turnstile_expected_action
+        ).strip()
+        resolved_allowed_actions = [single_expected] if single_expected else []
+
+    if not resolved_allowed_actions:
+        raise TurnstileConfigurationError(
+            "Expected Turnstile verification action is not configured."
+        )
+    if action not in resolved_allowed_actions:
         store.increment_metric(day_str, "turnstile_failures")
         store.increment_metric(day_str, "blocked_requests")
         raise TurnstileVerificationError(
             "Verification token action mismatch.",
             code="TURNSTILE_ACTION_MISMATCH",
+        )
+    if (
+        len(resolved_allowed_actions) > 1
+        and expected_action is not None
+        and action != expected_action.strip()
+    ):
+        logger.warning(
+            "Legacy Turnstile transition action accepted on endpoint expecting '%s'; disable TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION after frontend rollout.",
+            expected_action.strip(),
         )
 
     # Application-level atomic one-time replay guard (SET NX + 5-min TTL)

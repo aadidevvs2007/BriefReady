@@ -1,9 +1,11 @@
 import React from "react";
 import {
   Calculator,
+  Cpu,
   FileEdit,
+  ListChecks,
+  MessageSquareMore,
   ShieldCheck,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -30,7 +32,7 @@ const PROVENANCE_CONFIG: Record<
     label: "Gemini AI Analysis",
     description: "Candidate extraction produced by Google Gemini.",
     className: "border-indigo-200 bg-indigo-50 text-indigo-800",
-    icon: Sparkles,
+    icon: Cpu,
   },
   evidence_verified: {
     label: "Source Evidence Verified",
@@ -42,13 +44,13 @@ const PROVENANCE_CONFIG: Record<
     label: "AI Suggested Question",
     description: "Targeted prompt drafted from extracted gaps; client reply still required.",
     className: "border-indigo-200 bg-indigo-50/80 text-indigo-800",
-    icon: Sparkles,
+    icon: MessageSquareMore,
   },
   ai_options_guardrail: {
     label: "AI Suggested Options — Client Confirmation Required",
     description: "Non-binding draft options only; cannot confirm decisions automatically.",
     className: "border-amber-200 bg-amber-50 text-amber-900",
-    icon: Sparkles,
+    icon: ListChecks,
   },
   human_confirmed: {
     label: "Human Confirmed",

@@ -112,7 +112,11 @@ export function TurnstileWidget({
       <p className="mb-2 text-xs font-medium text-slate-700">
         Human Verification (Cloudflare Turnstile)
       </p>
-      <div ref={containerRef} data-testid="turnstile-container" />
+      <div
+        ref={containerRef}
+        data-testid="turnstile-container"
+        data-turnstile-action={action}
+      />
     </div>
   );
 }

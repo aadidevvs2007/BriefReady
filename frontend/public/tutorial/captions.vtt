@@ -1,0 +1,523 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.520
+Welcome to BriefReady. Freelancers and small
+teams often start projects from
+
+2
+00:00:05.520 --> 00:00:11.185
+informal client messages, emails, and chat
+threads that mix clear requirements
+
+3
+00:00:11.185 --> 00:00:16.342
+with vague wording, hidden assumptions, and
+unresolved scope decisions.
+
+4
+00:00:16.942 --> 00:00:22.874
+Simply asking an AI model to rewrite a
+message into a document leaves critical
+
+5
+00:00:22.874 --> 00:00:28.502
+gaps undetected. BriefReady solves this with
+an evidence-first, five-stage
+
+6
+00:00:28.502 --> 00:00:33.369
+scoping workflow: Analyse, Clarify, Decide,
+Assess, and Deliver.
+
+7
+00:00:33.969 --> 00:00:38.886
+Every extracted requirement links back to
+verbatim client wording, client
+
+8
+00:00:38.886 --> 00:00:44.140
+confirmations are enforced with strict
+guardrails, scope readiness is measured
+
+9
+00:00:44.140 --> 00:00:50.135
+deterministically, and clients can review
+approved snapshots through scoped review
+links.
+
+10
+00:00:51.035 --> 00:00:56.811
+Chapter two: Project Library. Signing into
+BriefReady opens your Project
+
+11
+00:00:56.811 --> 00:01:03.710
+Library. Here you can create a new project,
+search or filter active, attention-needed,
+
+12
+00:01:03.710 --> 00:01:11.571
+and archived workspaces, or reopen an
+existing project immediately without
+consuming any AI quota.
+
+13
+00:01:12.271 --> 00:01:17.827
+If you want to explore with zero setup or AI
+calls, Create Example Project
+
+14
+00:01:17.827 --> 00:01:23.458
+generates an illustrative sample workspace
+deterministically in PostgreSQL.
+
+15
+00:01:24.058 --> 00:01:29.393
+Under Project Tools, you can also import a
+client brief document, restore
+
+16
+00:01:29.393 --> 00:01:35.385
+a portable dot-briefready-dot-json backup,
+or bring previously saved browser-local
+
+17
+00:01:35.385 --> 00:01:41.889
+projects into authenticated cloud storage so
+your work stays synchronized across devices.
+
+18
+00:01:42.789 --> 00:01:48.444
+Chapter three: Stage one, Analyse. In the
+Request Workspace, paste a raw
+
+19
+00:01:48.444 --> 00:01:54.098
+client message or import a text, markdown,
+Word, or text-based PDF file.
+
+20
+00:01:54.098 --> 00:01:59.832
+Here we load a synthetic e-commerce and
+booking portal request containing
+
+21
+00:01:59.832 --> 00:02:05.565
+explicit features alongside unclear timing
+and conflicting payment rules.
+
+22
+00:02:06.265 --> 00:02:11.450
+Once the server health check confirms
+readiness, running the analysis produces
+
+23
+00:02:11.450 --> 00:02:16.237
+structured extraction and deterministic
+intelligence checks, moving into
+
+24
+00:02:16.237 --> 00:02:18.032
+the Intelligence Dashboard.
+
+25
+00:02:18.632 --> 00:02:24.484
+In the dashboard, requirements are
+classified as Confirmed, Unclear, or
+Missing.
+
+26
+00:02:24.484 --> 00:02:29.823
+Clicking any requirement highlights its
+exact verbatim evidence quotation
+
+27
+00:02:29.823 --> 00:02:35.309
+inside the original client message, proving
+what the client actually wrote.
+
+28
+00:02:36.009 --> 00:02:41.708
+Switch to Contradictions and Decisions tabs
+to inspect detected scope conflicts,
+
+29
+00:02:41.708 --> 00:02:47.264
+vague phrases, missing domain decisions, and
+explicit requirement dependencies
+
+30
+00:02:47.264 --> 00:02:49.401
+before writing a line of code.
+
+31
+00:02:50.301 --> 00:02:56.482
+Chapter four: Stage two, Clarify. In the
+Clarifications Workspace, BriefReady
+
+32
+00:02:56.482 --> 00:03:02.261
+organizes missing information and ambiguous
+wording into priority-ranked
+
+33
+00:03:02.261 --> 00:03:04.348
+questions for your client.
+
+34
+00:03:04.948 --> 00:03:10.326
+You can keep internal developer estimation
+notes separate from client-facing
+
+35
+00:03:10.326 --> 00:03:17.545
+wording, copy ready-to-send clarification
+questions, or review optional AI-suggested
+answer phrasings.
+
+36
+00:03:18.145 --> 00:03:22.824
+Crucially, selecting a suggested option only
+populates a draft.
+
+37
+00:03:22.824 --> 00:03:28.618
+Requirements remain separate from confirmed
+scope until you record an explicit
+
+38
+00:03:28.618 --> 00:03:32.777
+client response, keeping unresolved matters
+transparent.
+
+39
+00:03:33.677 --> 00:03:40.190
+Chapter five: Stage three, Decide. Every
+open clarification or conflict feeds
+
+40
+00:03:40.190 --> 00:03:46.533
+into the accountable Decision Ledger with
+six lifecycle states: Unresolved,
+
+41
+00:03:46.533 --> 00:03:52.454
+Question Prepared, Awaiting Client,
+Confirmed, Rejected, and Deferred.
+
+42
+00:03:53.154 --> 00:03:56.434
+BriefReady enforces strict integrity
+guardrails.
+
+43
+00:03:56.434 --> 00:04:01.355
+Attempting to mark a decision Confirmed with
+an empty client response is
+
+44
+00:04:01.355 --> 00:04:06.481
+blocked immediately—AI suggestions can never
+auto-confirm client agreement.
+
+45
+00:04:07.081 --> 00:04:11.950
+When you enter an actual client reply and
+confirm the decision, BriefReady
+
+46
+00:04:11.950 --> 00:04:17.017
+preserves the original verbatim evidence
+quotation, timestamps the transition
+
+47
+00:04:17.017 --> 00:04:21.820
+in the chronological Decision History, and
+updates linked risks and brief
+
+48
+00:04:21.820 --> 00:04:23.597
+sections deterministically.
+
+49
+00:04:24.197 --> 00:04:29.720
+Remember: even when an upstream change flags
+a confirmed decision for re-approval,
+
+50
+00:04:29.720 --> 00:04:35.041
+an internal team review acknowledgement logs
+your review without ever replacing
+
+51
+00:04:35.041 --> 00:04:36.994
+explicit client confirmation.
+
+52
+00:04:37.894 --> 00:04:44.150
+Chapter six: Stage four, Assess. Here the
+Scope Readiness Meter scores specification
+
+53
+00:04:44.150 --> 00:04:49.735
+completeness from zero to one hundred across
+four transparent deterministic
+
+54
+00:04:49.735 --> 00:04:55.247
+dimensions: Scope Clarity at thirty-five
+percent, Decision Completeness at
+
+55
+00:04:55.247 --> 00:05:02.694
+thirty percent, Dependency Resolution at
+twenty percent, and Delivery Definition at
+fifteen percent.
+
+56
+00:05:03.394 --> 00:05:08.479
+High-severity open blockers cap the overall
+readiness classification so a
+
+57
+00:05:08.479 --> 00:05:12.799
+project with unresolved scope risks cannot
+look falsely ready.
+
+58
+00:05:12.799 --> 00:05:17.466
+Below the risk list sits Requirement
+Traceability and Scope Impact.
+
+59
+00:05:18.066 --> 00:05:23.401
+The Traceability tab connects requirements
+to evidence, decisions, risks,
+
+60
+00:05:23.401 --> 00:05:29.393
+and deliverables. Unapproved candidate links
+remain clearly labeled as suggestions
+
+61
+00:05:29.393 --> 00:05:34.143
+and do not count as confirmed scope until
+you click Approve Link.
+
+62
+00:05:34.843 --> 00:05:39.895
+In the Simulate Change tab, propose an
+actual requirement revision to preview
+
+63
+00:05:39.895 --> 00:05:44.881
+direct and transitive ripple paths across
+linked decisions and deliverables.
+
+64
+00:05:44.881 --> 00:05:49.802
+Note that Affected Workload sums existing
+deliverable estimates—it is never
+
+65
+00:05:49.802 --> 00:05:55.969
+claimed as automatic rework hours, and
+unestimated items stay marked unknown rather
+than zero.
+
+66
+00:05:56.669 --> 00:05:59.164
+Previews never mutate project state.
+
+67
+00:05:59.164 --> 00:06:04.432
+Only after ticking the confirmation box and
+clicking Confirm and Apply Scope
+
+68
+00:06:04.432 --> 00:06:09.422
+Change does BriefReady update the
+requirement, append an entry to Change
+
+69
+00:06:09.422 --> 00:06:14.205
+History, and flag touched confirmed
+decisions for client re-approval.
+
+70
+00:06:15.105 --> 00:06:21.353
+Chapter seven: Stage five, Deliver. Open the
+Editable Project Brief to review
+
+71
+00:06:21.353 --> 00:06:26.628
+client-confirmed scope alongside clearly
+marked unresolved items.
+
+72
+00:06:27.228 --> 00:06:32.299
+Manual section edits, custom checklist
+items, completion checkmarks, and
+
+73
+00:06:32.299 --> 00:06:37.370
+hour estimates are protected across future
+deterministic brief rebuilds,
+
+74
+00:06:37.370 --> 00:06:42.300
+with conflict review prompts if new
+decisions touch edited paragraphs.
+
+75
+00:06:42.900 --> 00:06:48.769
+You can export the brief or complete project
+report as Markdown, plain text,
+
+76
+00:06:48.769 --> 00:06:55.797
+Word docx, or PDF print, or download a
+portable dot-briefready-dot-json backup at
+any time.
+
+77
+00:06:56.397 --> 00:06:59.953
+To share with your client, click Share for
+review.
+
+78
+00:06:59.953 --> 00:07:05.998
+Preview exactly which requirements,
+deliverables, and decisions are
+included—internal
+
+79
+00:07:05.998 --> 00:07:11.118
+notes, risk internals, and account details
+remain excluded—then create a
+
+80
+00:07:11.118 --> 00:07:15.883
+scoped fourteen-day review link and copy the
+one-time fragment URL.
+
+81
+00:07:16.783 --> 00:07:19.330
+Chapter eight: Client Review Portal.
+
+82
+00:07:19.330 --> 00:07:24.423
+Your client opens the shared link in a
+separate browser without creating
+
+83
+00:07:24.423 --> 00:07:29.658
+an account. The raw capability token is
+extracted immediately and scrubbed
+
+84
+00:07:29.658 --> 00:07:31.710
+from the visible address bar.
+
+85
+00:07:32.310 --> 00:07:38.095
+The client sees only the frozen, allowlisted
+scope snapshot with zero internal
+
+86
+00:07:38.095 --> 00:07:43.806
+notes or risk scores. They can Approve
+Scope, Request Changes with a required
+
+87
+00:07:43.806 --> 00:07:48.627
+explanation, or submit a Comment targeted to
+a specific decision.
+
+88
+00:07:49.227 --> 00:07:55.221
+Notice two important safeguards. First, the
+portal is a recorded review workflow,
+
+89
+00:07:55.221 --> 00:07:58.403
+not a legally binding electronic signature.
+
+90
+00:07:58.403 --> 00:08:04.100
+Second, approving the overall snapshot
+confirms only that snapshot version—it
+
+91
+00:08:04.100 --> 00:08:11.722
+does not approve newer workspace edits or
+automatically confirm every individual
+Decision Ledger entry.
+
+92
+00:08:12.422 --> 00:08:17.555
+Back in your workspace on any device,
+refreshing the Share panel displays
+
+93
+00:08:17.555 --> 00:08:22.899
+the persisted client feedback. For decision-
+targeted responses, click Record
+
+94
+00:08:22.899 --> 00:08:29.228
+into Decision Ledger to explicitly apply the
+client's reply with snapshot hash
+provenance.
+
+95
+00:08:30.128 --> 00:08:35.760
+Chapter nine: Final tips. Keep your
+workspace saved to cloud storage so you
+
+96
+00:08:35.760 --> 00:08:41.542
+can create links on a laptop and review
+client replies from any device, while
+
+97
+00:08:41.542 --> 00:08:47.699
+downloading portable dot-briefready-dot-json
+backups before major scope revisions.
+
+98
+00:08:48.299 --> 00:08:53.894
+If a review link is misplaced or needs an
+updated scope, revoke it immediately
+
+99
+00:08:53.894 --> 00:09:00.421
+or issue a replacement link. Revoked and
+expired links stop accepting responses right
+away.
+
+100
+00:09:01.021 --> 00:09:06.334
+Avoid two common scoping mistakes: never
+treat AI-generated suggestions as
+
+101
+00:09:06.334 --> 00:09:12.366
+client decisions, and always check Stage
+four Readiness and Stage two Clarifications
+
+102
+00:09:12.366 --> 00:09:17.679
+before sending a final agreement. Follow the
+five stages in order—Analyse,
+
+103
+00:09:17.679 --> 00:09:23.136
+Clarify, Decide, Assess, and Deliver—and you
+can open this floating tutorial
+
+104
+00:09:23.136 --> 00:09:26.726
+anytime you need a refresher. Thanks for
+watching.

@@ -5,9 +5,9 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  FileCheck2,
   Loader2,
   RefreshCw,
-  Sparkles,
   WifiOff,
 } from "lucide-react";
 import { useOptionalAnalysis } from "@/contexts/AnalysisContext";
@@ -33,6 +33,7 @@ export function StartupGate({
 }) {
   const ctx = useOptionalAnalysis();
   const connectionState = ctx?.connectionState ?? "ready";
+  const coreBackendReady = ctx?.coreBackendReady ?? connectionState === "ready";
   const backendHealth = ctx?.backendHealth ?? null;
   const backendReadiness = ctx?.backendReadiness ?? null;
   const statusDetail = ctx?.statusDetail ?? null;
@@ -63,7 +64,7 @@ export function StartupGate({
   }, [graceMs]);
 
   const backendNeedsGate =
-    connectionState !== "ready" &&
+    !coreBackendReady &&
     !dismissed &&
     (graceElapsed ||
       connectionState === "degraded" ||
@@ -79,7 +80,7 @@ export function StartupGate({
 
   useEffect(() => {
     if (!hasShownGate) return;
-    if (connectionState === "ready" || dismissed) {
+    if (coreBackendReady || dismissed) {
       const holdTimer = setTimeout(() => {
         setIsFadingOut(true);
       }, dismissed ? 0 : 220);
@@ -93,12 +94,12 @@ export function StartupGate({
     }
     setIsFadingOut(false);
     setOverlayRemoved(false);
-  }, [hasShownGate, connectionState, dismissed]);
+  }, [hasShownGate, coreBackendReady, dismissed]);
 
   const showOverlay = hasShownGate && !overlayRemoved;
-  const isReadyNow = connectionState === "ready";
+  const isReadyNow = coreBackendReady;
   const isError = connectionState === "error";
-  const isDegraded = connectionState === "degraded";
+  const isDegraded = connectionState === "degraded" && !coreBackendReady;
   const gateBlocking = showOverlay && !isReadyNow && !dismissed;
 
   // Map genuine startup stages strictly to real observed operations
@@ -202,20 +203,12 @@ export function StartupGate({
           )}
         >
           {/* Subtle purple/indigo and cyan ambient lighting */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-          >
-            <div className="absolute -left-24 -top-24 h-96 w-96 rounded-full bg-indigo-600/20 blur-3xl" />
-            <div className="absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-cyan-500/15 blur-3xl" />
-          </div>
-
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-800/90 bg-slate-900/90 p-6 shadow-2xl backdrop-blur sm:p-8">
+          <div className="relative w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-xl sm:p-8">
             {/* Brand Header */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/30">
-                  <Sparkles className="h-5 w-5" />
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
+                  <FileCheck2 className="h-5 w-5" />
                 </span>
                 <div>
                   <span className="text-base font-bold tracking-tight text-white">

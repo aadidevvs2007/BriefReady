@@ -549,4 +549,158 @@ describe("API Cold-Start Wake-Up Lifecycle", () => {
     });
     expect(totalHealthCalls).toBe(callsBeforeUnmount);
   });
+
+  it("allows non-Gemini cloud and decision operations when /ready is degraded solely due to missing Gemini configuration", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                status: "ok",
+                service: "BriefReady API",
+                version: "0.2.0",
+                app_env: "production",
+                gemini_configured: false,
+                gemini_model: null,
+                config_message: "GEMINI_API_KEY missing",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/ready")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ready: false,
+                app_env: "production",
+                checks: {
+                  gemini_configured: false,
+                  turnstile_ready: true,
+                  redis_configured: true,
+                  redis_reachable: true,
+                  hmac_secret_configured: true,
+                  admin_usage_configured: true,
+                  cors_configured: true,
+                  allowed_hosts_configured: true,
+                  supabase_auth_configured: true,
+                  supabase_cloud_configured: true,
+                },
+                issues: ["GEMINI_API_KEY is not configured on the server."],
+              }),
+              { status: 503 }
+            )
+          );
+        }
+        if (url.endsWith("/api/samples")) {
+          return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${url}`));
+      })
+    );
+
+    const sampleAnalysis: AnalysisResponse = {
+      analysis_id: "anl_missing_gemini",
+      mode: "sample_demo",
+      model_used: "sample_demo",
+      original_request: "Build a booking site with Stripe deposits.",
+      project_type: "website",
+      project_summary: "Booking site.",
+      counts: {
+        confirmed_requirements: 0,
+        unclear_requirements: 1,
+        missing_decisions: 1,
+        potential_contradictions: 0,
+      },
+      requirements: [
+        {
+          id: "REQ-001",
+          title: "Booking Flow",
+          description: "Online scheduling",
+          category: "functional",
+          status: "UNCLEAR",
+          proposed_status: "UNCLEAR",
+          evidence_quote: "booking site",
+          evidence_matches: [{ start: 8, end: 20, matched_text: "booking site" }],
+          evidence_verified: true,
+          verification_note: "Verified",
+          explanation: "Missing timeline details.",
+          priority: "HIGH",
+          manually_reviewed: false,
+        },
+      ],
+      missing_decisions: [],
+      vague_terms: [],
+      contradictions: [],
+      dependencies: [],
+      clarification_questions: [],
+      deliverables_checklist: [],
+      generated_brief: {
+        project_overview: "Booking site.",
+        project_objectives: [],
+        confirmed_requirements: [],
+        confirmed_deliverables: [],
+        functional_features: [],
+        constraints_and_deadlines: [],
+        responsibilities: [],
+        outstanding_decisions: [],
+        draft_acceptance_criteria_suggestions: [],
+        optional_ai_suggestions: [],
+        traceability_notes: [],
+      },
+      analysis_warnings: [],
+      disclosure: "Sample.",
+    };
+    savePersistedProject({
+      version: 1,
+      analysis: sampleAnalysis,
+      clarificationResponses: {},
+      decisionLedger: [
+        {
+          id: "DEC-001",
+          projectId: "anl_missing_gemini",
+          title: "Confirm launch deadline",
+          category: "Timeline",
+          impact: "HIGH",
+          status: "Unresolved",
+          whyItMatters: "Required for milestone plan.",
+          evidenceQuote: "booking site",
+          evidenceVerified: true,
+          linkedRequirementIds: ["REQ-001"],
+          linkedQuestionId: null,
+          linkedMissingDecisionId: null,
+          linkedContradictionId: null,
+          clarificationQuestion: "What is the launch date?",
+          clientResponse: "",
+          decisionSummary: "",
+          owner: "",
+          notes: "",
+          aiSuggestedOptions: [],
+          createdAt: "2026-12-12T10:00:00Z",
+          updatedAt: "2026-12-12T10:00:00Z",
+          confirmedAt: null,
+          history: [],
+        },
+      ],
+      editableBrief: sampleAnalysis.generated_brief,
+      checklist: [],
+      editedBriefFields: {},
+      removedChecklistIds: [],
+      updatedAt: "2026-12-12T10:00:00Z",
+    });
+
+    render(
+      <AnalysisProvider wakeupOptions={{ maxWaitMs: 0 }}>
+        <DecisionLedgerView />
+      </AnalysisProvider>
+    );
+
+    // Non-Gemini Decision Ledger controls unlock despite gemini_configured=false
+    await waitFor(() => {
+      expect(screen.getByTestId("status-action-Question Prepared")).not.toBeDisabled();
+    });
+  });
 });

@@ -103,6 +103,7 @@ export interface DeliverableChecklistItem {
   status_label: string;
   source_requirement_id: string | null;
   completed: boolean;
+  estimated_hours?: number | null;
 }
 
 export interface GeneratedBrief {
@@ -256,6 +257,10 @@ export interface DecisionLedgerEntry {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  needsReapproval?: boolean;
+  reapprovalReason?: string | null;
+  internalReviewAcknowledged?: boolean;
+  internalReviewAcknowledgedAt?: string | null;
   history: DecisionHistoryEvent[];
 }
 
@@ -334,9 +339,13 @@ export interface BriefMergeConflict {
 
 export interface PersistedProjectSummary {
   projectId: string;
+  projectName?: string;
   projectType: string;
   snippet: string;
   updatedAt: string;
+  lastOpenedAt?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
   readinessScore: number;
   readinessClassification: ReadinessClassification;
   unresolvedDecisions: number;
@@ -361,4 +370,372 @@ export interface BriefRebuildResponsePayload {
   counts: AnalysisCounts;
   generated_brief: GeneratedBrief;
   deliverables_checklist: DeliverableChecklistItem[];
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  display_name: string;
+  created_at: string | null;
+}
+
+export type TraceabilityEdgeOrigin =
+  | "explicit"
+  | "user_approved"
+  | "unapproved_suggestion";
+
+export type TraceabilityEntityType =
+  | "requirement"
+  | "clarification"
+  | "missing_decision"
+  | "decision"
+  | "contradiction"
+  | "risk"
+  | "deliverable";
+
+export interface UserTraceabilityLink {
+  id: string;
+  requirementId: string;
+  targetType: "deliverable" | "decision" | "requirement";
+  targetId: string;
+  relationship: string;
+  rationale: string;
+  approvedByUser: true;
+  createdAt: string;
+}
+
+export interface TraceabilityLinkEdge {
+  id: string;
+  sourceType: TraceabilityEntityType;
+  sourceId: string;
+  sourceLabel: string;
+  targetType: TraceabilityEntityType;
+  targetId: string;
+  targetLabel: string;
+  relationship: string;
+  origin: TraceabilityEdgeOrigin;
+  explanation: string;
+}
+
+export interface DanglingTraceabilityReference {
+  id: string;
+  sourceType: TraceabilityEntityType;
+  sourceId: string;
+  missingTargetType: TraceabilityEntityType | "unknown";
+  missingTargetId: string;
+  detail: string;
+}
+
+export interface RequirementTraceSummary {
+  requirementId: string;
+  title: string;
+  status: ClassificationStatus;
+  evidenceQuote: string | null;
+  evidenceVerified: boolean;
+  linkedQuestionIds: string[];
+  linkedMissingDecisionIds: string[];
+  linkedDecisionIds: string[];
+  linkedContradictionIds: string[];
+  linkedRiskIds: string[];
+  linkedDeliverableIds: string[];
+  downstreamRequirementIds: string[];
+  upstreamRequirementIds: string[];
+  edges: TraceabilityLinkEdge[];
+  hasIncompleteTraceability: boolean;
+}
+
+export interface ProjectTraceabilityGraph {
+  tracesByRequirementId: Record<string, RequirementTraceSummary>;
+  allEdges: TraceabilityLinkEdge[];
+  unlinkedRequirements: Requirement[];
+  unlinkedDeliverables: DeliverableChecklistItem[];
+  danglingReferences: DanglingTraceabilityReference[];
+}
+
+export interface EffortImpactSummary {
+  status: "quantified" | "partial" | "unknown";
+  affectedDeliverablesCount: number;
+  estimatedDeliverablesCount: number;
+  unestimatedDeliverablesCount: number;
+  totalEstimatedHours: number | null;
+  note: string;
+}
+
+export interface ScopeChangeImpactPreview {
+  requirementId: string;
+  currentTitle: string;
+  currentDescription: string;
+  currentStatus: ClassificationStatus;
+  proposedTitle: string;
+  proposedDescription: string;
+  proposedStatus: ClassificationStatus;
+  changeSummary: string;
+  directlyAffectedIds: string[];
+  transitivelyAffectedIds: string[];
+  impactedRequirementIds: string[];
+  impactedDecisionIds: string[];
+  impactedClarificationIds: string[];
+  impactedRiskIds: string[];
+  impactedDeliverableIds: string[];
+  confirmedDecisionsRequiringReapproval: string[];
+  ripplePaths: string[];
+  effortImpact: EffortImpactSummary;
+  readinessBefore: ReadinessAssessment;
+  readinessAfter: ReadinessAssessment;
+}
+
+export interface ScopeChangeRecord {
+  id: string;
+  requirementId: string;
+  previousTitle: string;
+  previousDescription: string;
+  previousStatus: ClassificationStatus;
+  proposedTitle: string;
+  proposedDescription: string;
+  proposedStatus: ClassificationStatus;
+  changeSummary: string;
+  affectedRequirementIds: string[];
+  affectedDecisionIds: string[];
+  affectedClarificationIds: string[];
+  affectedRiskIds: string[];
+  affectedDeliverableIds: string[];
+  reapprovalDecisionIds: string[];
+  ripplePaths: string[];
+  effortImpact: EffortImpactSummary;
+  readinessScoreBefore: number;
+  readinessScoreAfter: number;
+  createdAt: string;
+  appliedAt: string | null;
+  status: "proposed" | "applied" | "cancelled";
+}
+
+export interface PersistedProjectState {
+  version: 1;
+  projectTitle?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
+  lastOpenedAt?: string | null;
+  analysis: AnalysisResponse;
+  clarificationResponses: Record<string, ClarificationResponseState>;
+  decisionLedger: DecisionLedgerEntry[];
+  editableBrief: GeneratedBrief | null;
+  checklist: DeliverableChecklistItem[];
+  editedBriefFields?: EditableBriefFieldsMap;
+  removedChecklistIds?: string[];
+  briefMergeConflicts?: BriefMergeConflict[];
+  traceabilityLinks?: UserTraceabilityLink[];
+  scopeChangeHistory?: ScopeChangeRecord[];
+  updatedAt: string;
+}
+
+export interface CloudProjectSummary {
+  id: string;
+  owner_id: string;
+  project_name: string;
+  project_type: string;
+  snippet: string;
+  schema_version: number;
+  version: number;
+  readiness_score: number;
+  readiness_classification: ReadinessClassification;
+  unresolved_decisions: number;
+  total_decisions: number;
+  is_example: boolean;
+  archived?: boolean;
+  archived_at?: string | null;
+  last_opened_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudProjectRecord extends CloudProjectSummary {
+  state: PersistedProjectState;
+}
+
+export interface ProjectCreateOrUpdatePayload {
+  project_name?: string | null;
+  schema_version?: number;
+  expected_version?: number | null;
+  is_example?: boolean;
+  state: PersistedProjectState;
+}
+
+export interface ProjectMigrationItemResult {
+  project_id: string;
+  original_project_id: string;
+  status: "migrated" | "skipped_duplicate" | "conflict" | "error";
+  detail: string;
+  project: CloudProjectRecord | null;
+}
+
+export interface ProjectMigrationResponse {
+  results: ProjectMigrationItemResult[];
+  migrated_count: number;
+  skipped_count: number;
+  conflict_count: number;
+  error_count: number;
+}
+
+export type CloudSyncStatus =
+  | "idle"
+  | "saving"
+  | "saved"
+  | "pending"
+  | "offline"
+  | "error"
+  | "conflict";
+
+export type ReviewLinkStoredStatus =
+  | "pending"
+  | "approved"
+  | "changes_requested"
+  | "commented";
+
+export type ReviewLinkEffectiveStatus =
+  | ReviewLinkStoredStatus
+  | "expired"
+  | "revoked";
+
+export type ReviewResponseType = "approve_scope" | "request_changes" | "comment";
+export type ReviewTargetType = "overall" | "requirement" | "deliverable" | "decision";
+
+export interface ReviewRequirementSnapshot {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  status: ClassificationStatus;
+  evidence_quote?: string | null;
+}
+
+export interface ReviewDeliverableSnapshot {
+  id: string;
+  title: string;
+  status_label: string;
+  confirmed: boolean;
+  estimated_hours?: number | null;
+}
+
+export interface ReviewDecisionSnapshot {
+  id: string;
+  title: string;
+  category: string;
+  status: DecisionStatus;
+  clarification_question: string;
+  decision_summary: string;
+  client_response: string;
+}
+
+export interface ClientReviewSnapshotPayload {
+  project_title: string;
+  project_type: string;
+  review_instructions: string;
+  project_overview: string;
+  project_objectives: string[];
+  requirements: ReviewRequirementSnapshot[];
+  deliverables: ReviewDeliverableSnapshot[];
+  decisions_for_review: ReviewDecisionSnapshot[];
+  constraints_and_deadlines: string[];
+  responsibilities: string[];
+}
+
+export interface CreateReviewLinkRequest {
+  expires_in_days?: number;
+  review_instructions?: string;
+  included_requirement_ids?: string[] | null;
+  included_deliverable_ids?: string[] | null;
+  included_decision_ids?: string[] | null;
+  include_effort_estimates?: boolean;
+  revoke_existing_active?: boolean;
+}
+
+export interface PublicClientReviewResponseItem {
+  id: string;
+  review_link_id: string;
+  snapshot_hash: string;
+  response_type: ReviewResponseType;
+  client_display_name: string;
+  comment: string;
+  target_item_type: ReviewTargetType;
+  target_item_id: string | null;
+  created_at: string;
+}
+
+export interface ClientReviewResponseItem extends PublicClientReviewResponseItem {
+  applied_to_ledger: boolean;
+  applied_at: string | null;
+}
+
+export interface OwnerReviewLinkRecord {
+  id: string;
+  project_id: string;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_is_latest: boolean;
+  status: ReviewLinkStoredStatus;
+  effective_status: ReviewLinkEffectiveStatus;
+  expires_at: string;
+  revoked_at: string | null;
+  replaced_by_id: string | null;
+  latest_response_at: string | null;
+  created_at: string;
+  updated_at: string;
+  snapshot_payload: ClientReviewSnapshotPayload;
+  responses: ClientReviewResponseItem[];
+}
+
+export interface CreateReviewLinkResponse {
+  review_link: OwnerReviewLinkRecord;
+  raw_token: string;
+  share_fragment_path: string;
+}
+
+export interface ReviewLinkPreviewResponse {
+  project_id: string;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_payload: ClientReviewSnapshotPayload;
+}
+
+export interface ProjectReviewLinksListResponse {
+  project_id: string;
+  current_project_version: number;
+  review_links: OwnerReviewLinkRecord[];
+}
+
+export interface PublicReviewInspectResponse {
+  review_id: string;
+  status: ReviewLinkStoredStatus;
+  snapshot_version: number;
+  snapshot_hash: string;
+  snapshot_is_latest: boolean;
+  expires_at: string;
+  created_at: string;
+  latest_response_at: string | null;
+  snapshot_payload: ClientReviewSnapshotPayload;
+  responses: PublicClientReviewResponseItem[];
+}
+
+export interface PublicReviewSubmitRequest {
+  token: string;
+  response_type: ReviewResponseType;
+  client_display_name?: string;
+  comment?: string;
+  target_item_type?: ReviewTargetType;
+  target_item_id?: string | null;
+  submission_key?: string | null;
+  turnstile_token?: string | null;
+}
+
+export interface PublicReviewSubmitResponse {
+  ok: boolean;
+  duplicate: boolean;
+  review_status: ReviewLinkStoredStatus;
+  response: PublicClientReviewResponseItem;
 }

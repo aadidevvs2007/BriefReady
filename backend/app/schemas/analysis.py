@@ -151,6 +151,7 @@ class DeliverableChecklistItem(BaseModel):
     status_label: str
     source_requirement_id: Optional[str] = None
     completed: bool = False
+    estimated_hours: Optional[float] = Field(default=None, ge=0, le=10000)
 
 
 class GeneratedBrief(BaseModel):

@@ -7,6 +7,7 @@ from typing import Iterable, Optional
 
 _SECRET_PATTERNS = (
     (re.compile(r"AIza[0-9A-Za-z\-_]{8,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\bsb_secret_[0-9A-Za-z\-_]{8,}"), "[REDACTED_SECRET]"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"), "Bearer [REDACTED]"),
     (
         re.compile(r"(?i)([?&](?:key|api_key|token|secret)=)[^&\s\"']+"),

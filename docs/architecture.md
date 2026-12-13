@@ -9,32 +9,42 @@ BriefReady combines a protected single-call AI extraction boundary with determin
 ```mermaid
 flowchart TB
     subgraph Client["Next.js 15 Frontend (Vercel: brief-ready-indol.vercel.app)"]
-        UI["App Router Pages\n/ · /workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief"]
-        CTX["AnalysisContext\nShared Workspace & Merge Orchestration"]
+        UI["App Router Pages\n/ · /login · /signup · /projects (Library)\n/workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief (Sidebar Stages)"]
+        AUTH["AuthContext & Route Gate\nSupabase SSR Session · ProtectedRouteGate"]
+        CTX["AnalysisContext\nCloud Sync · Archive · Merge · Draft Recovery"]
         WAKE["useBackendWakeup Hook\n3s poll · 8s req timeout · 90s cap"]
-        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · briefMerge.ts"]
-        LS[("Browser localStorage\nUp to 12 Recent Projects")]
+        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · traceability.ts\nbriefMerge.ts · projectBackup.ts · documentImport.ts"]
+        LS[("Browser localStorage\nLocal Migration Candidates & Per-User Failed-Save Draft")]
     end
 
     subgraph Backend["FastAPI Backend (Render Oregon: briefready-j8gb.onrender.com)"]
-        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/brief/rebuild"]
+        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/brief/rebuild · /api/auth/me · /api/projects*"]
+        JWT["auth.py\nSupabase JWKS / JWT Verification"]
+        STORE["project_store.py\nPostgREST Caller-JWT Store & Optimistic Locking"]
         SEC["Security & Quota Layer\nTurnstile · Rate Limit · Global Quota"]
         EXT["extraction.py\nGemini 3.5 Flash-Lite (LOW Thinking)"]
-        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\ndependencies · missing_info · questions\nreadiness.py · brief_builder.py"]
+        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\ndependencies · missing_info · questions\nreadiness.py · brief_builder.py · example_project.py"]
     end
 
     subgraph Infra["External Services"]
         GEMINI[("Google Gemini API")]
         REDIS[("Upstash Redis")]
         TS["Cloudflare Turnstile"]
+        SUPA[("Supabase Auth & PostgreSQL\nprofiles · projects · FORCE RLS")]
     end
 
+    UI <--> AUTH
+    AUTH <--> SUPA
     UI <--> CTX
     CTX --> DET_FE
     CTX <--> LS
     CTX <--> WAKE
     WAKE -->|"GET /health -> GET /ready"| ROUTES
-    CTX -->|"POST (Strictly Gated until ready)"| ROUTES
+    CTX -->|"POST & Bearer Cloud CRUD (Gated until ready)"| ROUTES
+    ROUTES --> JWT
+    JWT --> SUPA
+    ROUTES --> STORE
+    STORE -->|"HTTPS PostgREST + Caller JWT (RLS)"| SUPA
     ROUTES --> SEC
     SEC <--> REDIS
     SEC <--> TS
@@ -81,4 +91,23 @@ flowchart TB
   - Preserves manually customized brief fields (`editedBriefFields`) across deterministic rebuilds.
   - Compares incoming rebuilt content against prior auto-generated baselines when an edited field is impacted, creating reviewable `briefMergeConflicts` (`Keep My Edits` or `Use Rebuilt Section`).
   - Merges deliverables checklists using stable content/requirement-backed deletion keys (`req:<id>`, `custom:<id>`, `stem:<prefix>`, `title:<normalized>`) instead of positional `DEL-001` IDs, while safely migrating legacy deletions and isolating `DEL-CUSTOM-*` user items.
-- **`persistence.ts`**: Stores active and recent sessions in browser `localStorage` (`ACTIVE_PROJECT_KEY`, `PROJECT_INDEX_KEY`, `PROJECT_KEY_PREFIX`, capped at `MAX_STORED_PROJECTS = 12`). There is no server-side database or multi-user persistence layer.
+- **`persistence.ts`**: Handles browser-local offline sessions (`MAX_STORED_PROJECTS = 12`), read-only discovery of legacy local projects for non-destructive cloud import (`loadAllLocalProjectsForMigration`), and per-user failed-save draft recovery (`briefready:v1:pending_cloud_draft:<userId>`).
+- **`auth.py` & `project_store.py`**: Enforce dual-layer isolation when Supabase is configured—FastAPI verifies the caller's Supabase JWT locally against JWKS (`ES256`/`RS256`, `iss`, `aud="authenticated"`, `exp`), checks owner match in Python, and forwards the caller's verified JWT over HTTPS PostgREST to PostgreSQL where `FORCE ROW LEVEL SECURITY` (`(select auth.uid()) = owner_id`) isolates rows at the database layer as well. See [Supabase Setup Guide](supabase-setup.md).
+
+### 4. Requirement Traceability & Scope Change Impact Analysis (`traceability.ts`, Stage 4 Assess)
+- **`traceability.ts`**: Deterministically links requirements (`REQ-*`), source quotations, clarification questions, open gaps (`MIS-*`), Decision Ledger entries (`DEC-*`), explicit dependency edges (`DEP-*`), contradictions (`CON-*`), scope risks (`RSK-*`), and deliverable checklist items (`DEL-*`) with **zero Gemini calls**.
+- Distinguishes **`explicit`** ID references, **`user_approved`** links (`traceabilityLinks`), and non-binding **`unapproved_suggestion`** candidates while exposing unlinked items and dangling references.
+- **Scope Change Simulator**: Runs cycle-safe BFS traversal across approved explicit/user links to compute downstream ripple sequences, affected deliverables, deterministic affected-deliverable baseline workload aggregation (using optional user-entered `estimated_hours` on deliverables — never claiming incremental change rework hours or confusing unestimated items with `0` hours), projected Readiness impact via `readiness.ts`, and mandatory confirmation before persisting append-only application history `ScopeChangeRecord` entries (`scopeChangeHistory`, with no edit or delete actions exposed in the UI).
+- **Confirmed Decision Preservation & Re-approval Separation**: If an applied scope change touches an already `Confirmed` decision, its original `status` and verbatim `clientResponse` remain intact and are flagged `needsReapproval: true` with an audit history event. An internal team review acknowledgement (`internalReviewAcknowledged: true`) does not satisfy `needsReapproval`; only an explicitly recorded non-empty client re-confirmation clears `needsReapproval` while archiving the original response in chronological decision history.
+
+### 5. Client Review Portal & Persistent Cloud Collaboration (`review_links.py`, `/review`)
+- **Capability Link Security**: Authenticated owners issue a 256-bit random token (`secrets.token_urlsafe(32)`) revealed **once** in a URL fragment (`/review#token=...`) so tokens stay out of server HTTP paths, query strings, `Referer` headers, and logs. `ClientReviewPortal` extracts the token on mount into tab-scoped `sessionStorage` (never `localStorage`), immediately removes `#token=...` from the address bar and browser history via `window.history.replaceState`, and clears the session token automatically on `404 REVIEW_UNAVAILABLE`. PostgreSQL stores only the 64-char SHA-256 hex `token_hash` (`client_review_links`).
+- **Allowlisted Immutable Snapshots**: `build_allowlisted_review_snapshot` extracts strictly client-shareable project summary, selected requirements (`evidence_verified` quotes only), selected deliverables (optional hours default off), and non-private decision summary fields with a canonical SHA-256 `snapshot_hash` and `snapshot_version` (flushing pending cloud edits before issuing links). Internal notes, risk analysis, `needsReapproval` flags, `history`, conflicts, and owner PII are never persisted into the snapshot.
+- **Privilege Boundary (`002_client_review_links.sql`)**: `anon` and `service_role` receive zero table privileges on `client_review_links` and `client_review_responses`. Owners manage links and mark responses applied via `FORCE ROW LEVEL SECURITY` (`auth.uid() = owner_id`). Public clients read and submit exclusively through two `SECURITY DEFINER` RPCs (`get_public_client_review`, `submit_public_client_review`) pinned to `search_path = ''` with no dynamic SQL, `FOR UPDATE` parent-row serialization, payload-verified idempotency (`submission_key` mismatches rejected with `IDEMPOTENCY_KEY_MISMATCH` / `409`), target item membership validation against `snapshot_payload`, and anti-enumeration `REVIEW_UNAVAILABLE` errors.
+- **Snapshot Versioning & Decision Guardrail**: Subsequent project edits bump `projects.version` without mutating prior snapshots, flagging older links with `snapshot_is_latest = false`. Overall snapshot approvals (`approve_scope`) never auto-confirm individual Decision Ledger entries; decision-targeted client comments surface an explicit `"Record into Decision Ledger"` button invoking `applyClientReviewResponseToDecision` (and `recordDecisionClientReapproval` where `needsReapproval` is active).
+
+### 6. Integrated Walkthrough Tutorial Player (`AppShell.tsx`, `TutorialPlayer.tsx`)
+- **Single-Node Shell Integration**: `<TutorialPlayer />` mounts once inside `AppShell.tsx` alongside the persistent workspace shell while keeping `Navbar`, `WorkspaceSidebar`, and the written `OnboardingGuideModal` untouched.
+- **Route & Auth Scoped Visibility**: Displays a compact bottom-left `Tutorial` launcher strictly on authenticated Project Library and 5-stage workspace routes (`/projects`, `/workspace`, `/dashboard`, `/clarifications`, `/decisions`, `/readiness`, `/brief`), hiding automatically (and pausing active playback cleanly) when navigating onto public, auth, or unauthenticated client review (`/review*`) routes.
+- **Synchronized Local Static Assets**: Serves a self-contained `1280×720` (`H.264` + `AAC`, `16.44 MB`, faststart MP4) walkthrough video (`/tutorial/briefready-walkthrough.mp4`) captured cleanly over the live UI with synthetic data alongside synchronized WebVTT tracks (`/tutorial/captions.vtt`, `/tutorial/chapters.vtt`), Markdown transcript (`/tutorial/transcript.md`), and typed chapter metadata (`tutorialChapters.ts`) covering all 9 chapters (`00:00` Introduction -> `09:27` total).
+- **Zero-Autoplay State & Accessibility**: Preserves a single persistent `<video>` DOM element across `collapsed` -> `mini` (`<= 380px`) -> `maximized` (`role="dialog" aria-modal="true"`) states so playback position never resets, supports keyboard `Escape` minimization with focus restoration, and falls back gracefully with reload controls if media fails to load.
