@@ -13,7 +13,7 @@ BriefReady uses **Supabase Auth + Supabase PostgreSQL (Row Level Security)** for
 - **Inactivity notice:** Free projects automatically pause after **7 consecutive days of inactivity** and can be unpaused manually in the Supabase Dashboard.
 
 > [!IMPORTANT]
-> Never expose `service_role`, `SUPABASE_JWT_SECRET`, or any secret API key in `frontend/.env.local` or any `NEXT_PUBLIC_*` environment variable. BriefReady enforces database security using the signed-in user's JWT directly against PostgreSQL RLS policies (`auth.uid() = owner_id`).
+> Never expose `SUPABASE_SECRET_KEY`, `service_role`, `SUPABASE_JWT_SECRET`, or any secret API key in `frontend/.env.local`, Vercel environment variables, or any `NEXT_PUBLIC_*` variable. BriefReady enforces owner database security using the signed-in user's JWT directly against PostgreSQL RLS policies (`auth.uid() = owner_id`), reserving server-only `SUPABASE_SECRET_KEY` exclusively for the two narrow public review RPCs inside FastAPI.
 
 ---
 
@@ -34,6 +34,9 @@ Open **SQL Editor** in the Supabase Dashboard and run these versioned migrations
 1. [`supabase/migrations/001_init_profiles_and_projects.sql`](../supabase/migrations/001_init_profiles_and_projects.sql)
 2. [`supabase/migrations/002_client_review_links.sql`](../supabase/migrations/002_client_review_links.sql)
 3. [`supabase/migrations/003_harden_client_review_permissions.sql`](../supabase/migrations/003_harden_client_review_permissions.sql)
+4. [`supabase/migrations/004_enable_server_gateway_review_rpc.sql`](../supabase/migrations/004_enable_server_gateway_review_rpc.sql) *(transitional grant before backend rollout — see [`docs/deployment.md`](./deployment.md) Step 6)*
+5. [`supabase/migrations/005_restrict_review_rpc_to_server_gateway.sql`](../supabase/migrations/005_restrict_review_rpc_to_server_gateway.sql) *(final RPC isolation to `service_role` only — run strictly after deploying the secret-key backend)*
+6. [`supabase/migrations/006_restrict_trigger_function_execution.sql`](../supabase/migrations/006_restrict_trigger_function_execution.sql) *(revoke direct `EXECUTE` on internal trigger functions `handle_new_user` and `set_updated_at`)*
 
 Migration `001` configures **both** Supabase Data API security layers safely in one idempotent script:
 - **Explicit Schema & Table Privileges (`GRANT`/`REVOKE`):**
@@ -58,6 +61,11 @@ Migration `003_harden_client_review_permissions.sql` hardens live review privile
 - Replaces `"crl_update_own"` on `public.client_review_links` so both `USING` and `WITH CHECK` verify ownership of both `owner_id` and the target `public.projects` row.
 - Revokes table-wide `UPDATE` on `public.client_review_responses` from `authenticated` (retaining `SELECT`) and grants column-level `UPDATE (applied_to_ledger, applied_at)` only.
 - Preserves `FORCE ROW LEVEL SECURITY` and zero direct privileges for `PUBLIC`, `anon`, and `service_role`.
+
+Migrations `004`–`006` complete server-gateway isolation cleanly across zero-breakage deployment phases:
+- **`004_enable_server_gateway_review_rpc.sql` (Transitional):** Revokes `PUBLIC` execute and adds `EXECUTE` for `service_role` on `get_public_client_review` and `submit_public_client_review` while temporarily leaving `anon`/`authenticated` grants intact during the backend rollout.
+- **`005_restrict_review_rpc_to_server_gateway.sql` (Final RPC Isolation):** Revokes `EXECUTE` from `PUBLIC`, `anon`, and `authenticated` on both review RPCs so only FastAPI (using server-only `SUPABASE_SECRET_KEY` with caller `Authorization` omitted) can invoke them under Cloudflare Turnstile and Redis rate limits. `service_role` continues to have **zero** direct table grants on `profiles`, `projects`, `client_review_links`, and `client_review_responses`.
+- **`006_restrict_trigger_function_execution.sql` (Trigger Function Hardening):** Revokes direct `EXECUTE` privileges from `PUBLIC`, `anon`, `authenticated`, and `service_role` on `public.handle_new_user()` and `public.set_updated_at()` while keeping triggers functional.
 
 ---
 
@@ -94,7 +102,8 @@ In **Authentication -> URL Configuration**:
 | Variable | Value | Notes |
 | :--- | :--- | :--- |
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` | Used for JWKS issuer verification and HTTPS PostgREST requests |
-| `SUPABASE_PUBLISHABLE_KEY` | `<your-publishable-key>` | Sent as `apikey` header alongside verified caller `Authorization: Bearer <jwt>` |
+| `SUPABASE_PUBLISHABLE_KEY` | `<your-publishable-key>` | Sent as `apikey` header alongside verified caller `Authorization: Bearer <jwt>` for ordinary owner CRUD |
+| `SUPABASE_SECRET_KEY` | `<sb_secret-key>` | Server-only Secret API key sent **only** as `apikey` (without `Authorization`) for the two public client-review RPCs; **NEVER** configure on Vercel |
 | `SUPABASE_ANON_KEY` | Optional fallback if publishable key is omitted | Same public PostgREST scope |
 | `SUPABASE_JWT_SECRET` | Optional legacy fallback (`""` recommended) | Asymmetric JWKS (`ES256`/`RS256`) requires no shared secret |
 | `SUPABASE_JWKS_TTL_SECONDS` | `3600` | Local JWKS key cache lifetime |
@@ -130,4 +139,4 @@ Once you configure live Supabase credentials locally or in production:
 7. Run migrations `002_client_review_links.sql` and `003_harden_client_review_permissions.sql` in exact order in Supabase SQL Editor, open a saved cloud project -> Stage 5 (**Deliver**) -> click **Share for review** -> **Preview Client View** / **Create Review Link**, open `/review#token=...` in a private/logged-out browser, submit **Approve Scope** or a targeted decision comment, and confirm feedback persists cross-device without auto-confirming unrelated Decision Ledger items.
 
 > [!NOTE]
-> Automated test runs (`pytest` `66`, `vitest` `49`, `playwright` `8`, `PGlite` PostgreSQL security suite) verify all review-link flows, privileges, and RPC guards locally using offline stores and embedded PostgreSQL; live Supabase execution of `002_client_review_links.sql` happens only when you run Step 2 above against your Supabase project.
+> Automated test runs (`pytest` `73`, `vitest` `64`, `playwright` `12`, `PGlite` PostgreSQL `001`–`006` security suite) verify all review-link flows, privileges, RPC gateway isolation, trigger-execution revocation, and RLS guards locally using offline stores and embedded PostgreSQL; live Supabase execution of `004`–`006` happens only when you execute the phased rollout in [`docs/deployment.md`](./deployment.md) against your Supabase project.

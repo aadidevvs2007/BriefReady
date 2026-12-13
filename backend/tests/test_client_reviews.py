@@ -12,10 +12,15 @@ import httpx
 
 from app.api.routes import get_cloud_store
 import app.api.routes as api_routes
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_production_readiness
 from app.main import create_app
-from app.services.auth import SupabaseJWTVerifier
-from app.services.project_store import InMemoryProjectStore, SupabaseProjectStore
+from app.services.auth import AuthenticatedUser, SupabaseJWTVerifier
+from app.services.project_store import (
+    InMemoryProjectStore,
+    ProjectForbiddenError,
+    ProjectStoreUnavailableError,
+    SupabaseProjectStore,
+)
 from app.services.quota_store import InMemoryQuotaStore
 from app.services.review_links import hash_review_token
 from tests.test_auth_and_cloud_projects import (
@@ -274,7 +279,7 @@ def test_review_snapshot_immutability_expiry_revocation_and_ledger_guardrails(mo
     assert invalid_res.json()["detail"]["code"] == "REVIEW_UNAVAILABLE"
 
 
-def test_public_review_rate_limit_turnstile_and_postgrest_anon_rpc_headers(monkeypatch) -> None:
+def test_public_review_rate_limit_turnstile_and_postgrest_secret_rpc_headers(monkeypatch) -> None:
     settings = _cloud_settings().model_copy(
         update={
             "public_review_reads_per_minute": 2,
@@ -308,27 +313,266 @@ def test_public_review_rate_limit_turnstile_and_postgrest_anon_rpc_headers(monke
     assert r3.status_code == 429
     assert "retry-after" in {k.lower() for k in r3.headers.keys()}
 
-    # SupabaseProjectStore calls PostgREST RPC with apikey only (NO Authorization: Bearer <publishable> and NO service_role)
+    # SupabaseProjectStore calls PostgREST RPC strictly with SUPABASE_SECRET_KEY in apikey and NO Authorization Bearer header
     captured_requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured_requests.append(request)
-        return httpx.Response(200, json={"ok": False, "code": "REVIEW_UNAVAILABLE"})
+        if request.url.path.endswith("/rpc/get_public_client_review"):
+            return httpx.Response(200, json={"ok": False, "code": "REVIEW_UNAVAILABLE"})
+        if request.url.path.endswith("/rpc/submit_public_client_review"):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "duplicate": False,
+                    "review_status": "approved",
+                    "response": {
+                        "id": "resp_1",
+                        "review_link_id": "rev_1",
+                        "snapshot_hash": "a" * 64,
+                        "response_type": "approve_scope",
+                        "client_display_name": "Priya",
+                        "comment": "Looks good",
+                        "target_item_type": "overall",
+                        "target_item_id": None,
+                        "created_at": "2026-12-13T00:00:00Z",
+                    },
+                },
+            )
+        if request.url.path.endswith("/projects") and request.method == "GET":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={})
 
     sb_store = SupabaseProjectStore(
         supabase_url="https://example.supabase.co",
         apikey="sb_publishable_test_key",
+        secret_key="sb_secret_test_gateway_only",
         transport=httpx.MockTransport(handler),
     )
     try:
         sb_store.get_public_review("a" * 64)
     except Exception:
         pass
-    assert len(captured_requests) == 1
-    req = captured_requests[0]
-    assert req.url.path.endswith("/rest/v1/rpc/get_public_client_review")
-    assert req.headers.get("apikey") == "sb_publishable_test_key"
-    assert "authorization" not in {k.lower() for k in req.headers.keys()}
+
+    from app.schemas.reviews import PublicReviewSubmitRequest
+
+    submit_out = sb_store.submit_public_review(
+        "a" * 64,
+        PublicReviewSubmitRequest(
+            token=raw_token,
+            response_type="approve_scope",
+            client_display_name="Priya",
+            comment="Looks good",
+        ),
+    )
+    assert submit_out.review_status == "approved"
+
+    alice_auth = AuthenticatedUser(
+        user_id=USER_A,
+        email="alice@example.com",
+        role="authenticated",
+        access_token="user-jwt-token-alice",
+    )
+    assert sb_store.list_projects(alice_auth) == []
+
+    assert len(captured_requests) == 3
+    inspect_req, submit_req, list_req = captured_requests
+    assert inspect_req.url.path.endswith("/rest/v1/rpc/get_public_client_review")
+    assert inspect_req.headers.get("apikey") == "sb_secret_test_gateway_only"
+    assert "authorization" not in {k.lower() for k in inspect_req.headers.keys()}
+
+    assert submit_req.url.path.endswith("/rest/v1/rpc/submit_public_client_review")
+    assert submit_req.headers.get("apikey") == "sb_secret_test_gateway_only"
+    assert "authorization" not in {k.lower() for k in submit_req.headers.keys()}
+
+    # Ordinary authenticated project CRUD MUST still use publishable apikey + caller Bearer JWT, never secret_key
+    assert list_req.url.path.endswith("/rest/v1/projects")
+    assert list_req.headers.get("apikey") == "sb_publishable_test_key"
+    assert list_req.headers.get("authorization") == "Bearer user-jwt-token-alice"
+
+    # Missing secret_key MUST fail closed without making any anonymous/publishable HTTP RPC request
+    no_secret_calls: list[httpx.Request] = []
+    sb_no_secret = SupabaseProjectStore(
+        supabase_url="https://example.supabase.co",
+        apikey="sb_publishable_test_key",
+        secret_key="",
+        transport=httpx.MockTransport(lambda req: no_secret_calls.append(req) or httpx.Response(200, json={})),
+    )
+    import pytest as _pytest
+
+    with _pytest.raises(ProjectStoreUnavailableError) as err_inspect:
+        sb_no_secret.get_public_review("a" * 64)
+    assert "sb_publishable" not in str(err_inspect.value)
+    assert len(no_secret_calls) == 0
+
+    with _pytest.raises(ProjectStoreUnavailableError) as err_submit:
+        sb_no_secret.submit_public_review(
+            "a" * 64,
+            PublicReviewSubmitRequest(token=raw_token, response_type="approve_scope"),
+        )
+    assert "sb_publishable" not in str(err_submit.value)
+    assert len(no_secret_calls) == 0
+
+
+def test_review_gateway_readiness_and_revoke_existing_patch_failure_handling(caplog) -> None:
+    import pytest as _pytest
+    from app.schemas.reviews import CreateReviewLinkRequest
+
+    # 1. Production readiness fails closed when SUPABASE_SECRET_KEY is missing
+    prod_missing_secret = Settings(
+        app_env="production",
+        gemini_api_key="key",
+        gemini_model="gemini-3.5-flash-lite",
+        upstash_redis_rest_url="https://example.upstash.io",
+        upstash_redis_rest_token="token",
+        rate_limit_hmac_secret="prod-hmac-secret-0123456789abcdef012345",
+        admin_usage_token="prod-admin-token-0123456789abcdef01234",
+        turnstile_enabled=True,
+        turnstile_secret_key="cf-secret",
+        turnstile_allowed_hostnames="brief-ready-indol.vercel.app",
+        frontend_origin="https://brief-ready-indol.vercel.app",
+        allowed_hosts="briefready-j8gb.onrender.com",
+        supabase_url="https://example.supabase.co",
+        supabase_publishable_key="sb_publishable_test",
+        supabase_secret_key="",
+    )
+    rep_missing = validate_production_readiness(prod_missing_secret, redis_reachable=True)
+    assert rep_missing["ready"] is False
+    assert rep_missing["checks"]["review_gateway_configured"] is False
+    assert any("SUPABASE_SECRET_KEY" in msg for msg in rep_missing["issues"])
+
+    prod_with_secret = prod_missing_secret.model_copy(
+        update={"supabase_secret_key": "sb_secret_test_only_123456"}
+    )
+    rep_ok = validate_production_readiness(prod_with_secret, redis_reachable=True)
+    assert rep_ok["ready"] is True
+    assert rep_ok["checks"]["review_gateway_configured"] is True
+
+    # 2. Failed RPC error NEVER leaks secret_key in exception message or logs
+    secret_sentinel = "sb_secret_ultra_sensitive_never_leak_999"
+
+    def _leak_error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={"message": f"upstream failure with header apikey={secret_sentinel}"},
+        )
+
+    sb_err = SupabaseProjectStore(
+        supabase_url="https://example.supabase.co",
+        apikey="sb_publishable_test",
+        secret_key=secret_sentinel,
+        transport=httpx.MockTransport(_leak_error_handler),
+    )
+    with caplog.at_level(logging.DEBUG):
+        with _pytest.raises(ProjectStoreUnavailableError) as exc_info:
+            sb_err.get_public_review("b" * 64)
+    assert secret_sentinel not in str(exc_info.value)
+    assert secret_sentinel not in caplog.text
+
+    # 3. create_review_link revocation PATCH checks: success proceeds; 4xx / 5xx / timeout block insert and return no token
+    alice = AuthenticatedUser(
+        user_id=USER_A,
+        email="alice@example.com",
+        role="authenticated",
+        access_token="alice-jwt",
+    )
+    project_row = {
+        "id": "proj-rev-test",
+        "owner_id": USER_A,
+        "project_name": "Revoke Safety Project",
+        "project_type": "SaaS",
+        "snippet": "Snippet",
+        "schema_version": 1,
+        "version": 2,
+        "readiness_score": 70,
+        "readiness_classification": "Ready for Estimation",
+        "unresolved_decisions": 0,
+        "total_decisions": 0,
+        "is_example": False,
+        "created_at": "2026-12-13T00:00:00Z",
+        "updated_at": "2026-12-13T00:00:00Z",
+        "state": _sample_state_payload(project_id="proj-rev-test"),
+    }
+
+    def _run_create_with_patch_mode(patch_mode: str):
+        calls: list[tuple[str, str]] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            calls.append((request.method, request.url.path))
+            if request.method == "GET" and request.url.path.endswith("/projects"):
+                return httpx.Response(200, json=[project_row])
+            if request.method == "PATCH" and request.url.path.endswith("/client_review_links"):
+                if patch_mode == "ok":
+                    return httpx.Response(204)
+                if patch_mode == "403":
+                    return httpx.Response(403, json={"message": "forbidden raw body"})
+                if patch_mode == "409":
+                    return httpx.Response(409, json={"message": "conflict raw body"})
+                if patch_mode == "503":
+                    return httpx.Response(503, json={"message": "upstream unavailable"})
+                if patch_mode == "timeout":
+                    raise httpx.ReadTimeout("timeout", request=request)
+            if request.method == "POST" and request.url.path.endswith("/client_review_links"):
+                body = request.read()
+                import json as _json
+
+                parsed = _json.loads(body.decode("utf-8"))
+                return httpx.Response(
+                    201,
+                    json=[
+                        {
+                            "id": parsed["id"],
+                            "project_id": parsed["project_id"],
+                            "owner_id": parsed["owner_id"],
+                            "snapshot_version": parsed["snapshot_version"],
+                            "snapshot_hash": parsed["snapshot_hash"],
+                            "snapshot_payload": parsed["snapshot_payload"],
+                            "status": "pending",
+                            "expires_at": parsed["expires_at"],
+                            "created_at": "2026-12-13T00:00:00Z",
+                            "updated_at": "2026-12-13T00:00:00Z",
+                        }
+                    ],
+                )
+            return httpx.Response(500, json={})
+
+        store = SupabaseProjectStore(
+            supabase_url="https://example.supabase.co",
+            apikey="sb_publishable_test",
+            secret_key="sb_secret_test",
+            transport=httpx.MockTransport(_handler),
+        )
+        return store, calls
+
+    # 3a. Successful revocation PATCH -> subsequent INSERT proceeds cleanly
+    ok_store, ok_calls = _run_create_with_patch_mode("ok")
+    created = ok_store.create_review_link(
+        alice,
+        "proj-rev-test",
+        CreateReviewLinkRequest(revoke_existing_active=True),
+    )
+    assert created.raw_token
+    assert ok_calls == [
+        ("GET", "/rest/v1/projects"),
+        ("PATCH", "/rest/v1/client_review_links"),
+        ("POST", "/rest/v1/client_review_links"),
+    ]
+
+    # 3b. 403 revocation -> maps cleanly to ProjectForbiddenError, never inserts replacement
+    s403, c403 = _run_create_with_patch_mode("403")
+    with _pytest.raises(ProjectForbiddenError) as e403:
+        s403.create_review_link(alice, "proj-rev-test", CreateReviewLinkRequest(revoke_existing_active=True))
+    assert "forbidden raw body" not in str(e403.value)
+    assert ("POST", "/rest/v1/client_review_links") not in c403
+
+    # 3c. 409 conflict, 503 failure, and network timeout -> fail closed without inserting or returning token
+    for mode in ("409", "503", "timeout"):
+        st, calls = _run_create_with_patch_mode(mode)
+        with _pytest.raises(ProjectStoreUnavailableError) as err:
+            st.create_review_link(alice, "proj-rev-test", CreateReviewLinkRequest(revoke_existing_active=True))
+        assert "raw body" not in str(err.value)
+        assert ("POST", "/rest/v1/client_review_links") not in calls
 
 
 def test_public_review_request_body_size_limit(monkeypatch) -> None:

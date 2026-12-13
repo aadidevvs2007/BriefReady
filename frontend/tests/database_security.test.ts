@@ -16,6 +16,18 @@ const MIGRATION_003_PATH = path.resolve(
   __dirname,
   "../../supabase/migrations/003_harden_client_review_permissions.sql"
 );
+const MIGRATION_004_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/004_enable_server_gateway_review_rpc.sql"
+);
+const MIGRATION_005_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/005_restrict_review_rpc_to_server_gateway.sql"
+);
+const MIGRATION_006_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/006_restrict_trigger_function_execution.sql"
+);
 
 const USER_A_ID = "11111111-1111-4111-8111-111111111111";
 const USER_B_ID = "22222222-2222-4222-8222-222222222222";
@@ -641,5 +653,244 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
         code: "REVIEW_UNAVAILABLE",
       });
     });
+  });
+
+  it("executes migrations 004 -> 005 -> 006 with transitional grants, final service_role-only RPC lockdown, zero service_role table privileges, trigger execution preservation, and idempotency", async () => {
+    const sql004 = readFileSync(MIGRATION_004_PATH, "utf-8");
+    const sql005 = readFileSync(MIGRATION_005_PATH, "utf-8");
+    const sql006 = readFileSync(MIGRATION_006_PATH, "utf-8");
+
+    await db.exec(`
+      insert into auth.users (id, email, raw_user_meta_data) values
+        ('${USER_A_ID}', 'alice@example.com', '{"display_name": "Alice"}'::jsonb),
+        ('${USER_B_ID}', 'bob@example.com', '{}'::jsonb);
+    `);
+    const snapshotPayload = {
+      project_title: "Alice Gateway Scope",
+      project_type: "SaaS",
+      review_instructions: "Review items.",
+      project_overview: "Overview",
+      project_objectives: ["Launch v1"],
+      requirements: [{ id: "REQ-001", title: "SSO", description: "SAML", category: "security", status: "CONFIRMED", evidence_quote: "SAML" }],
+      deliverables: [{ id: "DEL-001", title: "SSO Setup", status_label: "Confirmed", confirmed: true, estimated_hours: null }],
+      decisions_for_review: [{ id: "DEC-001", title: "IdP", category: "Auth", status: "Awaiting Client", clarification_question: "Okta?", decision_summary: "Pick IdP", client_response: "" }],
+      constraints_and_deadlines: [],
+      responsibilities: [],
+    };
+    const snapshotHash = createHash("sha256").update(JSON.stringify(snapshotPayload)).digest("hex");
+    const rawToken = "test_256bit_gateway_token_value_1234567890abcd";
+    const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      await tx.exec(`
+        insert into public.projects (id, owner_id, project_name, project_type, snippet, version, readiness_score, state)
+        values ('proj-gw-1', '${USER_A_ID}', 'Alice Gateway Scope', 'SaaS', 'Spec', 1, 80, '{"analysis":{"analysis_id":"proj-gw-1"}}'::jsonb);
+      `);
+      await tx.query(
+        `insert into public.client_review_links (id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, status, expires_at)
+         values ('rev-gw-1', 'proj-gw-1', '${USER_A_ID}', $1, 1, $2, $3::jsonb, 'pending', now() + interval '14 days')`,
+        [tokenHash, snapshotHash, JSON.stringify(snapshotPayload)]
+      );
+    });
+
+    // --- Step 1: Apply Migration 004 (transitional server-gateway grants) ---
+    await db.exec(sql004);
+
+    const privs004 = await db.query<{
+      proname: string;
+      pub_exec: boolean;
+      anon_exec: boolean;
+      auth_exec: boolean;
+      service_exec: boolean;
+    }>(`
+      select
+        p.proname,
+        has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+        has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+        has_function_privilege('service_role', p.oid, 'EXECUTE') as service_exec
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname in ('get_public_client_review', 'submit_public_client_review')
+      order by p.proname;
+    `);
+    expect(privs004.rows).toHaveLength(2);
+    for (const row of privs004.rows) {
+      expect(row.pub_exec).toBe(false);
+      expect(row.anon_exec).toBe(true);
+      expect(row.auth_exec).toBe(true);
+      expect(row.service_exec).toBe(true);
+    }
+
+    // service_role can execute inspect during transition
+    await db.transaction(async (tx) => {
+      await tx.exec("set local role service_role;");
+      const res = await tx.query<{ get_public_client_review: { ok: boolean; review_id: string } }>(
+        `select public.get_public_client_review($1)`,
+        [tokenHash]
+      );
+      expect(res.rows[0].get_public_client_review.ok).toBe(true);
+    });
+
+    // --- Step 2: Apply Migration 005 (final RPC isolation to service_role only) ---
+    await db.exec(sql005);
+
+    const privs005 = await db.query<{
+      proname: string;
+      owner_name: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      pub_exec: boolean;
+      anon_exec: boolean;
+      auth_exec: boolean;
+      service_exec: boolean;
+      owner_exec: boolean;
+    }>(`
+      select
+        p.proname,
+        pg_get_userbyid(p.proowner) as owner_name,
+        p.prosecdef,
+        p.proconfig,
+        has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+        has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+        has_function_privilege('service_role', p.oid, 'EXECUTE') as service_exec,
+        has_function_privilege(pg_get_userbyid(p.proowner), p.oid, 'EXECUTE') as owner_exec
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname in ('get_public_client_review', 'submit_public_client_review')
+      order by p.proname;
+    `);
+    expect(privs005.rows).toHaveLength(2);
+    for (const row of privs005.rows) {
+      expect(row.prosecdef).toBe(true);
+      expect(row.proconfig).toEqual(['search_path=""']);
+      expect(row.pub_exec).toBe(false);
+      expect(row.anon_exec).toBe(false);
+      expect(row.auth_exec).toBe(false);
+      expect(row.service_exec).toBe(true);
+      expect(row.owner_exec).toBe(true);
+    }
+
+    // Both anon and authenticated are blocked from direct RPC execution after 005
+    for (const roleName of ["anon", "authenticated"]) {
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.exec(`set local role ${roleName};`);
+          await tx.query(`select public.get_public_client_review($1)`, [tokenHash]);
+        })
+      ).rejects.toThrow(/permission denied/i);
+
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.exec(`set local role ${roleName};`);
+          await tx.query(
+            `select public.submit_public_client_review($1, 'comment', 'Bob', 'Bypass attempt', 'overall', null, 'bypass_1')`,
+            [tokenHash]
+          );
+        })
+      ).rejects.toThrow(/permission denied/i);
+    }
+
+    // service_role succeeds on both RPCs while still having ZERO direct table grants on all 4 tables
+    await db.transaction(async (tx) => {
+      await tx.exec("set local role service_role;");
+      const inspectRes = await tx.query<{ get_public_client_review: { ok: boolean } }>(
+        `select public.get_public_client_review($1)`,
+        [tokenHash]
+      );
+      expect(inspectRes.rows[0].get_public_client_review.ok).toBe(true);
+
+      const submitRes = await tx.query<{ submit_public_client_review: { ok: boolean; review_status: string } }>(
+        `select public.submit_public_client_review($1, 'approve_scope', 'Priya', 'Gateway approved', 'overall', null, 'sub_gw_1')`,
+        [tokenHash]
+      );
+      expect(submitRes.rows[0].submit_public_client_review.ok).toBe(true);
+      expect(submitRes.rows[0].submit_public_client_review.review_status).toBe("approved");
+    });
+
+    const serviceTablePrivs = await db.query<{
+      table_name: string;
+      privilege_type: string;
+    }>(`
+      select table_name, privilege_type
+      from information_schema.table_privileges
+      where table_schema = 'public'
+        and grantee = 'service_role'
+        and table_name in ('profiles', 'projects', 'client_review_links', 'client_review_responses');
+    `);
+    expect(serviceTablePrivs.rows).toEqual([]);
+
+    // --- Step 3: Apply Migration 006 (revoke direct EXECUTE on trigger functions) ---
+    await db.exec(sql006);
+
+    const triggerFnPrivs = await db.query<{
+      proname: string;
+      pub_exec: boolean;
+      anon_exec: boolean;
+      auth_exec: boolean;
+      service_exec: boolean;
+    }>(`
+      select
+        p.proname,
+        has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+        has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+        has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+        has_function_privilege('service_role', p.oid, 'EXECUTE') as service_exec
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname in ('handle_new_user', 'set_updated_at')
+      order by p.proname;
+    `);
+    expect(triggerFnPrivs.rows).toHaveLength(2);
+    for (const row of triggerFnPrivs.rows) {
+      expect(row.pub_exec).toBe(false);
+      expect(row.anon_exec).toBe(false);
+      expect(row.auth_exec).toBe(false);
+      expect(row.service_exec).toBe(false);
+    }
+
+    // Re-running 004, 005, 006 (and 005/006 repeatability) remains safe and idempotent
+    await db.exec(sql005);
+    await db.exec(sql006);
+
+    // Owner CRUD + set_updated_at trigger still fire cleanly after Migration 006
+    const beforeUpd = await db.query<{ updated_at: string }>(
+      `select updated_at::text from public.projects where id = 'proj-gw-1';`
+    );
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      await tx.query(
+        `update public.projects set project_name = 'Alice Updated After 006' where id = 'proj-gw-1';`
+      );
+    });
+    const afterUpd = await db.query<{ project_name: string; updated_at: string }>(
+      `select project_name, updated_at::text from public.projects where id = 'proj-gw-1';`
+    );
+    expect(afterUpd.rows[0].project_name).toBe("Alice Updated After 006");
+    expect(afterUpd.rows[0].updated_at >= beforeUpd.rows[0].updated_at).toBe(true);
+
+    // auth.users signup trigger handle_new_user() still runs cleanly after Migration 006
+    const USER_C_ID = "33333333-3333-4333-8333-333333333333";
+    await db.exec(`
+      insert into auth.users (id, email, raw_user_meta_data)
+      values ('${USER_C_ID}', 'carol@example.com', '{"display_name": "Carol"}'::jsonb);
+    `);
+    const carolProfile = await db.query<{ display_name: string }>(
+      `select display_name from public.profiles where id = '${USER_C_ID}';`
+    );
+    expect(carolProfile.rows).toEqual([{ display_name: "Carol" }]);
+
+    // Applying 004 then 005 again remains idempotent
+    await db.exec(sql004);
+    await db.exec(sql005);
   });
 });

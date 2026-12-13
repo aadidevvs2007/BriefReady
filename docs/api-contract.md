@@ -20,8 +20,8 @@ Returns JSON including:
 
 ### `GET /ready`
 Dependency readiness probe used as step 2 of frontend wake-up probing (every `3s`, `8s` per-request timeout, `90s` overall wake-up window).
-- Verifies Redis connectivity (when configured), Gemini config, and Turnstile config.
-- In production (`is_production = true`), returns HTTP `503 Service Unavailable` when dependencies are not ready, causing the frontend to enter `"degraded"` state and keep analysis/rebuild POST actions disabled until resolved.
+- Verifies Redis connectivity (when configured), Gemini config, Turnstile config, and review RPC gateway (`review_gateway_configured`: `SUPABASE_URL` + `SUPABASE_SECRET_KEY`).
+- In production (`is_production = true`), returns HTTP `503 Service Unavailable` when dependencies (including `SUPABASE_SECRET_KEY`) are not ready, causing the frontend to enter `"degraded"` state and keep analysis/rebuild POST actions disabled until resolved.
 
 ---
 
@@ -130,7 +130,7 @@ Protected by Supabase Auth JWT (`Authorization: Bearer <jwt>`), owner verificati
 
 ## Public Capability Review Endpoints (`/api/public/reviews/*`)
 
-Every response forces `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. All endpoints use POST JSON bodies so raw capability tokens never enter URL paths or query strings, and return uniform `404 REVIEW_UNAVAILABLE` for invalid, expired, or revoked tokens.
+Every response forces `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Robots-Tag: noindex, nofollow`. All endpoints use POST JSON bodies so raw capability tokens never enter URL paths or query strings, and return uniform `404 REVIEW_UNAVAILABLE` for invalid, expired, or revoked tokens. FastAPI authenticates to PostgREST for both RPC calls strictly via server-only `SUPABASE_SECRET_KEY` (`apikey` header only, `Authorization` omitted); after Migration `005`, direct `anon`/`authenticated` PostgREST RPC calls are rejected.
 
 - `POST /api/public/reviews/inspect` -> `PublicReviewInspectResponse`: Rate-limited (`PUBLIC_REVIEW_READS_PER_MINUTE = 30`); hashes bearer `token` with SHA-256 and calls `public.get_public_client_review(p_token_hash)`. Does not require a Turnstile challenge on read/inspection. Returns allowlisted `snapshot_payload`, `snapshot_version`, `snapshot_is_latest`, expiry, and public responses.
 - `POST /api/public/reviews/respond` -> `PublicReviewSubmitResponse`: Rate-limited (`PUBLIC_REVIEW_WRITES_PER_MINUTE = 10`), enforces Turnstile (`TURNSTILE_REVIEW_ACTION=briefready_review`; optional temporary `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` rollout flag) when `TURNSTILE_ENABLED=true`, validates written comments (`>= 3` chars for `request_changes`/`comment`), verifies optional `target_item_id` membership in `snapshot_payload`, deduplicates matching retries via `submission_key` while rejecting altered replays with `409 IDEMPOTENCY_KEY_MISMATCH`, and calls `public.submit_public_client_review(...)` (`FOR UPDATE` row lock). Overall approvals never auto-confirm individual Decision Ledger records.

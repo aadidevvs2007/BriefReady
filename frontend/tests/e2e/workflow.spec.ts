@@ -1788,4 +1788,42 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("delivers hardened HTTP security response headers across global routes, /review, and /auth/confirm", async ({
+    request,
+  }) => {
+    for (const routePath of ["/", "/login", "/workspace"]) {
+      const resp = await request.get(routePath);
+      expect(resp.status()).toBe(200);
+      const headers = resp.headers();
+      expect(headers["x-content-type-options"]).toBe("nosniff");
+      expect(headers["x-frame-options"]).toBe("DENY");
+      expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+      expect(headers["permissions-policy"]).toBe(
+        "camera=(), microphone=(), geolocation=()"
+      );
+    }
+
+    const reviewResp = await request.get("/review");
+    expect(reviewResp.status()).toBe(200);
+    const reviewHeaders = reviewResp.headers();
+    expect(reviewHeaders["x-content-type-options"]).toBe("nosniff");
+    expect(reviewHeaders["x-frame-options"]).toBe("DENY");
+    expect(reviewHeaders["referrer-policy"]).toBe("no-referrer");
+    expect(reviewHeaders["cache-control"]).toContain("no-store");
+    expect(reviewHeaders["x-robots-tag"]).toBe("noindex, nofollow");
+
+    const confirmResp = await request.get(
+      "/auth/confirm?token_hash=sample&type=email&next=%2F%5Cevil.com",
+      { maxRedirects: 0 }
+    );
+    expect([307, 308, 302]).toContain(confirmResp.status());
+    const confirmHeaders = confirmResp.headers();
+    expect(confirmHeaders["x-content-type-options"]).toBe("nosniff");
+    expect(confirmHeaders["x-frame-options"]).toBe("DENY");
+    expect(confirmHeaders["referrer-policy"]).toBe("no-referrer");
+    expect(confirmHeaders["cache-control"]).toContain("no-store");
+    const confirmLoc = confirmHeaders["location"] || "";
+    expect(confirmLoc).not.toContain("evil.com");
+  });
 });

@@ -350,16 +350,25 @@ class BaseProjectStore:
 class SupabaseProjectStore(BaseProjectStore):
     """Stores user profiles and projects in Supabase PostgreSQL via PostgREST + RLS."""
 
+    ALLOWLISTED_PUBLIC_REVIEW_RPCS = frozenset(
+        {
+            "get_public_client_review",
+            "submit_public_client_review",
+        }
+    )
+
     def __init__(
         self,
         *,
         supabase_url: str,
         apikey: str,
+        secret_key: str = "",
         timeout_seconds: float = 8.0,
         transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
         self.base_rest_url = f"{supabase_url.strip().rstrip('/')}/rest/v1"
         self.apikey = apikey.strip()
+        self.secret_key = secret_key.strip()
         self.timeout_seconds = max(1.0, timeout_seconds)
         self._transport = transport
 
@@ -617,12 +626,43 @@ class SupabaseProjectStore(BaseProjectStore):
     ) -> ProjectMigrationResponse:
         return _execute_migration(self, user, items)
 
-    def _public_rpc_headers(self) -> Dict[str, str]:
-        return {
-            "apikey": self.apikey,
+    def _execute_public_review_rpc(
+        self, rpc_name: str, payload: Dict[str, Any]
+    ) -> Any:
+        """Invoke an allowlisted public review RPC strictly via the server-only secret key.
+
+        Never attaches caller Bearer JWTs, never falls back to anonymous/publishable keys,
+        and never includes request headers or secret values in raised errors.
+        """
+        if rpc_name not in self.ALLOWLISTED_PUBLIC_REVIEW_RPCS:
+            raise ProjectStoreUnavailableError(
+                "Requested public review operation is not permitted."
+            )
+        if not self.secret_key:
+            raise ProjectStoreUnavailableError(
+                "Public client review gateway is not configured on the server."
+            )
+
+        headers = {
+            "apikey": self.secret_key,
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        try:
+            with self._client() as client:
+                resp = client.post(
+                    f"{self.base_rest_url}/rpc/{rpc_name}",
+                    headers=headers,
+                    json=payload,
+                )
+                resp.raise_for_status()
+                return resp.json()
+        except ProjectStoreUnavailableError:
+            raise
+        except Exception:
+            raise ProjectStoreUnavailableError(
+                "Unable to communicate with public review storage."
+            ) from None
 
     def list_review_links(
         self, user: AuthenticatedUser, project_id: str
@@ -709,6 +749,24 @@ class SupabaseProjectStore(BaseProjectStore):
 
         try:
             with self._client() as client:
+                if payload.revoke_existing_active:
+                    revoke_resp = client.patch(
+                        f"{self.base_rest_url}/client_review_links",
+                        headers=self._headers(user),
+                        params={
+                            "project_id": f"eq.{project.id}",
+                            "owner_id": f"eq.{user.user_id}",
+                            "id": f"neq.{review_id}",
+                            "revoked_at": "is.null",
+                        },
+                        json={"revoked_at": now_iso, "replaced_by_id": review_id},
+                    )
+                    if revoke_resp.status_code in (401, 403):
+                        raise ProjectForbiddenError(
+                            "Permission denied revoking existing client review links."
+                        )
+                    revoke_resp.raise_for_status()
+
                 insert_resp = client.post(
                     f"{self.base_rest_url}/client_review_links",
                     headers=self._headers(user, prefer="return=representation"),
@@ -729,25 +787,12 @@ class SupabaseProjectStore(BaseProjectStore):
                 insert_resp.raise_for_status()
                 created_rows = insert_resp.json()
                 created_row = created_rows[0]
-
-                if payload.revoke_existing_active:
-                    client.patch(
-                        f"{self.base_rest_url}/client_review_links",
-                        headers=self._headers(user),
-                        params={
-                            "project_id": f"eq.{project.id}",
-                            "owner_id": f"eq.{user.user_id}",
-                            "id": f"neq.{review_id}",
-                            "revoked_at": "is.null",
-                        },
-                        json={"revoked_at": now_iso, "replaced_by_id": review_id},
-                    )
         except (ProjectForbiddenError, ProjectNotFoundError):
             raise
-        except Exception as exc:
+        except Exception:
             raise ProjectStoreUnavailableError(
                 "Unable to persist new client review link."
-            ) from exc
+            ) from None
 
         record = _row_to_owner_review_record(
             created_row,
@@ -851,19 +896,10 @@ class SupabaseProjectStore(BaseProjectStore):
             ) from exc
 
     def get_public_review(self, token_hash: str) -> PublicReviewInspectResponse:
-        try:
-            with self._client() as client:
-                resp = client.post(
-                    f"{self.base_rest_url}/rpc/get_public_client_review",
-                    headers=self._public_rpc_headers(),
-                    json={"p_token_hash": token_hash},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as exc:
-            raise ProjectStoreUnavailableError(
-                "Unable to load public review session."
-            ) from exc
+        data = self._execute_public_review_rpc(
+            "get_public_client_review",
+            {"p_token_hash": token_hash},
+        )
 
         if not isinstance(data, dict) or not data.get("ok"):
             raise ReviewUnavailableError(
@@ -874,27 +910,18 @@ class SupabaseProjectStore(BaseProjectStore):
     def submit_public_review(
         self, token_hash: str, payload: PublicReviewSubmitRequest
     ) -> PublicReviewSubmitResponse:
-        try:
-            with self._client() as client:
-                resp = client.post(
-                    f"{self.base_rest_url}/rpc/submit_public_client_review",
-                    headers=self._public_rpc_headers(),
-                    json={
-                        "p_token_hash": token_hash,
-                        "p_response_type": payload.response_type,
-                        "p_client_display_name": payload.client_display_name,
-                        "p_comment": payload.comment,
-                        "p_target_item_type": payload.target_item_type,
-                        "p_target_item_id": payload.target_item_id,
-                        "p_submission_key": payload.submission_key,
-                    },
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as exc:
-            raise ProjectStoreUnavailableError(
-                "Unable to submit client review feedback."
-            ) from exc
+        data = self._execute_public_review_rpc(
+            "submit_public_client_review",
+            {
+                "p_token_hash": token_hash,
+                "p_response_type": payload.response_type,
+                "p_client_display_name": payload.client_display_name,
+                "p_comment": payload.comment,
+                "p_target_item_type": payload.target_item_type,
+                "p_target_item_id": payload.target_item_id,
+                "p_submission_key": payload.submission_key,
+            },
+        )
 
         if not isinstance(data, dict):
             raise ProjectStoreUnavailableError("Unexpected response from review storage.")
@@ -1573,5 +1600,6 @@ def get_project_store(settings: Settings = get_settings()) -> BaseProjectStore:
     return SupabaseProjectStore(
         supabase_url=settings.effective_supabase_url,
         apikey=settings.effective_supabase_apikey,
+        secret_key=settings.supabase_secret_key,
         timeout_seconds=settings.supabase_timeout_seconds,
     )

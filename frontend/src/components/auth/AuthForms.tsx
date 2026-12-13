@@ -16,20 +16,17 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { sanitizeInternalRedirect } from "@/lib/safeRedirect";
 import { getPublicDemoCredentials } from "@/lib/supabase/config";
 import { Card } from "@/components/ui/card";
-
-function safeRedirectPath(raw: string | null): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
-    return "/projects";
-  }
-  return raw;
-}
 
 export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTarget = safeRedirectPath(searchParams?.get("redirectTo") ?? null);
+  const redirectTarget = sanitizeInternalRedirect(
+    searchParams?.get("redirectTo") ?? null,
+    "/projects"
+  );
   const {
     isSupabaseEnabled,
     passwordRecoveryEnabled,
@@ -291,7 +288,10 @@ export function LoginForm() {
 export function SignUpForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTarget = safeRedirectPath(searchParams?.get("redirectTo") ?? null);
+  const redirectTarget = sanitizeInternalRedirect(
+    searchParams?.get("redirectTo") ?? null,
+    "/projects"
+  );
   const { isSupabaseEnabled, isLoadingSession, user, signUpWithPassword } =
     useAuth();
 

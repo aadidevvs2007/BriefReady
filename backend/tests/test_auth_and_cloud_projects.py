@@ -159,6 +159,96 @@ def test_jwt_verification_rejects_missing_malformed_expired_issuer_audience_and_
     )
 
 
+def test_jwt_verifier_rejects_hs256_key_confusion_and_unsupported_algs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    import hashlib
+    import hmac
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    priv_es, jwks_es = _make_es256_keypair()
+    priv_rsa = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_jwk = json.loads(RSAAlgorithm.to_jwk(priv_rsa.public_key()))
+    rsa_jwk["kid"] = "rsa-key-1"
+    rsa_jwk["alg"] = "RS256"
+    rsa_jwk["use"] = "sig"
+    combined_jwks = {"keys": [jwks_es["keys"][0], rsa_jwk]}
+
+    monkeypatch.setattr(
+        SupabaseJWTVerifier, "_fetch_jwks", lambda self, force_refresh=False: combined_jwks
+    )
+
+    settings = _cloud_settings(supabase_jwt_secret="")
+    client = _make_cloud_client(settings, combined_jwks)
+
+    now = datetime.now(timezone.utc)
+    claims = {
+        "sub": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.com",
+        "role": "authenticated",
+        "aud": "authenticated",
+        "iss": "https://example-project.supabase.co/auth/v1",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=15)).timestamp()),
+    }
+
+    def _b64url(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    # 1. Construct raw HS256 JWT signed using the RSA public PEM bytes (classic key-confusion attack)
+    pub_pem_bytes = priv_rsa.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    h_b64 = _b64url(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "rsa-key-1"}).encode("utf-8"))
+    p_b64 = _b64url(json.dumps(claims).encode("utf-8"))
+    signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+    sig_b64 = _b64url(hmac.new(pub_pem_bytes, signing_input, hashlib.sha256).digest())
+    forged_hs256_token = f"{h_b64}.{p_b64}.{sig_b64}"
+
+    res_hs256 = client.get(
+        "/api/projects", headers={"Authorization": f"Bearer {forged_hs256_token}"}
+    )
+    assert res_hs256.status_code == 401
+
+    # 2. Unsupported algorithms (HS384, PS256, empty alg, alg=none) MUST reject cleanly
+    for bad_alg in ("HS384", "HS512", "PS256", "none", ""):
+        bad_h = _b64url(json.dumps({"alg": bad_alg, "typ": "JWT"}).encode("utf-8"))
+        bad_tok = f"{bad_h}.{p_b64}.{sig_b64}"
+        assert (
+            client.get("/api/projects", headers={"Authorization": f"Bearer {bad_tok}"}).status_code
+            == 401
+        )
+
+    # 3. Missing subject claim rejected
+    no_sub_claims = dict(claims)
+    no_sub_claims["sub"] = ""
+    es_pem = priv_es.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    no_sub_tok = jwt.encode(no_sub_claims, es_pem, algorithm="ES256", headers={"kid": "test-kid-es256"})
+    assert (
+        client.get("/api/projects", headers={"Authorization": f"Bearer {no_sub_tok}"}).status_code
+        == 401
+    )
+
+    # 4. Legitimate ES256 and RS256 tokens signed by trusted private keys verify cleanly
+    valid_es = _sign_es256_token(priv_es)
+    assert client.get("/api/projects", headers={"Authorization": f"Bearer {valid_es}"}).status_code == 200
+
+    rsa_pem = priv_rsa.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    valid_rsa = jwt.encode(claims, rsa_pem, algorithm="RS256", headers={"kid": "rsa-key-1"})
+    assert client.get("/api/projects", headers={"Authorization": f"Bearer {valid_rsa}"}).status_code == 200
+
+
 def test_fail_closed_when_supabase_not_configured() -> None:
     unconfigured = _cloud_settings(
         supabase_url="",

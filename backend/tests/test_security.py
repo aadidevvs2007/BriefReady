@@ -740,17 +740,54 @@ def test_admin_usage_endpoint_auth_and_privacy():
     )
     assert resp.status_code == 200
     body = resp.json()
+    assert set(body.keys()) == {
+        "utc_date",
+        "storage_backend",
+        "configured_limits",
+        "metrics",
+    }
     assert "metrics" in body
     assert "configured_limits" in body
     dumped = json.dumps(body)
     assert "test-key-not-real" not in dumped
     assert "super-secret-owner-token" not in dumped
     assert "127.0.0.1" not in dumped
+    for forbidden_key in (
+        "user_id",
+        "email",
+        "original_request",
+        "supabase_secret_key",
+        "gemini_api_key",
+        "turnstile_secret_key",
+    ):
+        assert forbidden_key not in dumped
+
+    # Query-string token with extra parameter still rejected even alongside valid header
+    assert (
+        client.get(
+            "/api/admin/usage?token=super-secret-owner-token",
+            headers={"X-Admin-Token": "super-secret-owner-token"},
+        ).status_code
+        == 400
+    )
 
     # Disabled when ADMIN_USAGE_TOKEN is empty
     client_disabled = _make_app_client(_base_dev_settings(admin_usage_token=""))
     assert (
         client_disabled.get("/api/admin/usage", headers={"X-Admin-Token": "any"}).status_code
+        == 503
+    )
+
+    # Disabled in production when ADMIN_USAGE_TOKEN is below 32 characters
+    prod_short_admin = _base_dev_settings(
+        app_env="production",
+        admin_usage_token="short-admin-token-under-32",
+        allowed_hosts="testserver",
+    )
+    assert (
+        _make_app_client(prod_short_admin)
+        .get("/api/admin/usage", headers={"X-Admin-Token": "short-admin-token-under-32"})
+        .status_code
         == 503
     )
 

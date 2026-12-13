@@ -120,7 +120,7 @@ For complete disclosure rules, see [`docs/AI_USAGE.md`](docs/AI_USAGE.md).
 
 - **Frontend:** Next.js 15 (`App Router`), React 19, TypeScript, Tailwind CSS, `@supabase/ssr`, `docx`, `unpdf`
 - **Backend:** FastAPI, Pydantic v2, Google Gen AI SDK (`google-genai`), Redis (`redis`), `PyJWT` (`cryptography`)
-- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security, column-level update hardening & scoped review RPCs via `supabase/migrations/001_init_profiles_and_projects.sql`, `002_client_review_links.sql`, and `003_harden_client_review_permissions.sql`)
+- **Database & Auth:** Supabase Auth + PostgreSQL (Row Level Security, column-level update hardening, scoped `service_role`-only review RPC gateway, and trigger execution restriction via `supabase/migrations/001` through `006`)
 - **Testing & CI:** Pytest, Vitest + React Testing Library, Playwright E2E, `tsc --noEmit`, `pip check`, GitHub Actions security & secret scanning
 
 ---
@@ -173,16 +173,16 @@ Set `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` in `frontend/.env.local` fo
 BriefReady validates backend intelligence parity, schema constraints, wake-up/POST gating UX, brief merge preservation, security protections, and end-to-end user journeys offline without calling live Gemini:
 
 ```bash
-# Backend tests (68/68) & dependency integrity
+# Backend tests (73/73) & dependency integrity
 python -m pytest backend/tests
 python -m pip check
 
-# Frontend typecheck, unit/integration & DB security tests (52/52), and production build
+# Frontend typecheck, unit/integration & DB security tests (64/64), and production build
 npm --prefix frontend run typecheck
 npm --prefix frontend test
 npm --prefix frontend run build
 
-# End-to-end workflow tests (9/9 via Playwright)
+# End-to-end workflow tests (12/12 via Playwright)
 npm --prefix frontend run test:e2e
 ```
 
@@ -211,7 +211,7 @@ BriefReady/
 │   │   │   └── brief_builder.py           # Deterministic brief & deliverables builder
 │   │   ├── schemas/analysis.py            # Pydantic request/response, Decision Ledger & Readiness contracts
 │   │   └── services/                      # Analyzer orchestration, Redis quota, rate limiting, Turnstile, samples
-│   └── tests/                             # 68 deterministic pytest cases across 7 suites
+│   └── tests/                             # 73 deterministic pytest cases across 7 suites
 ├── frontend/
 │   ├── public/tutorial/                   # 9-chapter 1280x720 MP4 walkthrough, WebVTT chapters/captions & transcript
 │   ├── src/
@@ -230,7 +230,7 @@ BriefReady/
 │   │   ├── contexts/                      # AnalysisContext.tsx & AuthContext.tsx
 │   │   ├── hooks/useBackendWakeup.ts      # /health -> /ready cold-start poller
 │   │   └── lib/                           # api.ts, briefMerge.ts, decisionLedger.ts, readiness.ts, traceability.ts, tutorialChapters.ts, persistence.ts, exportBrief.ts
-│   └── tests/                             # 52 Vitest unit/UI/DB tests + 9 Playwright E2E specs
+│   └── tests/                             # 64 Vitest unit/UI/DB tests + 12 Playwright E2E specs
 ├── docs/                                  # Architecture, AI Usage, API Contract, Testing, Security & Ops docs
 ├── render.yaml                            # Legacy Singapore Render Blueprint (https://briefready-api-n3c9.onrender.com)
 └── SECURITY.md                            # Private vulnerability reporting policy

@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_publishable_key: str = ""
     supabase_anon_key: str = ""
+    supabase_secret_key: str = ""
     supabase_jwt_secret: str = ""
     supabase_jwks_ttl_seconds: int = 3600
     supabase_timeout_seconds: float = 8.0
@@ -151,6 +152,11 @@ class Settings(BaseSettings):
     def supabase_cloud_configured(self) -> bool:
         """Return True when Supabase PostgREST + Auth cloud persistence can operate."""
         return bool(self.effective_supabase_url and self.effective_supabase_apikey)
+
+    @property
+    def supabase_review_gateway_configured(self) -> bool:
+        """Return True when the server-only Supabase Secret API key for review RPCs is configured."""
+        return bool(self.effective_supabase_url and self.supabase_secret_key.strip())
 
     @property
     def cors_origins(self) -> List[str]:
@@ -289,6 +295,18 @@ def validate_admin_configuration(settings: Settings) -> tuple[bool, str]:
     return True, "ok"
 
 
+def validate_review_gateway_configuration(settings: Settings) -> tuple[bool, str]:
+    """Verify SUPABASE_URL and server-only SUPABASE_SECRET_KEY for public review RPCs."""
+    if not settings.effective_supabase_url:
+        return False, "SUPABASE_URL is required for the public client review gateway."
+    if not settings.supabase_secret_key.strip():
+        return (
+            False,
+            "SUPABASE_SECRET_KEY is required in production for server-authenticated review RPC calls.",
+        )
+    return True, "ok"
+
+
 def validate_production_readiness(
     settings: Settings, redis_reachable: bool
 ) -> Dict[str, object]:
@@ -302,6 +320,10 @@ def validate_production_readiness(
     hmac_ok = (not settings.is_production) or (len(hmac_value) >= MIN_SECRET_LENGTH)
     admin_ok_flag, admin_msg = validate_admin_configuration(settings)
     admin_ok = (not settings.is_production) or admin_ok_flag
+    review_gateway_flag, review_gateway_msg = validate_review_gateway_configuration(
+        settings
+    )
+    review_gateway_ok = (not settings.is_production) or review_gateway_flag
     cors_ok = (not settings.is_production) or bool(settings.cors_origins)
     hosts_ok = (not settings.is_production) or bool(settings.allowed_hosts_list)
 
@@ -322,6 +344,8 @@ def validate_production_readiness(
         )
     if not admin_ok:
         missing_or_unready.append(admin_msg)
+    if not review_gateway_ok:
+        missing_or_unready.append(review_gateway_msg)
     if not cors_ok:
         missing_or_unready.append("FRONTEND_ORIGIN must specify non-wildcard origin(s) in production.")
     if not hosts_ok:
@@ -333,6 +357,7 @@ def validate_production_readiness(
         and redis_ok
         and hmac_ok
         and admin_ok
+        and review_gateway_ok
         and cors_ok
         and hosts_ok
     )
@@ -347,6 +372,7 @@ def validate_production_readiness(
             "redis_reachable": redis_reachable if settings.redis_configured else None,
             "hmac_secret_configured": hmac_ok if settings.is_production else bool(hmac_value),
             "admin_usage_configured": admin_ok_flag,
+            "review_gateway_configured": review_gateway_flag,
             "cors_configured": cors_ok,
             "allowed_hosts_configured": hosts_ok,
             "supabase_auth_configured": settings.supabase_auth_configured,
