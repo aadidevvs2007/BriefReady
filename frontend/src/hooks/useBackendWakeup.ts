@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { checkBackendHealth, checkBackendReadiness } from "@/lib/api";
+import { isFrontendMaintenanceMode } from "@/lib/maintenance";
 import type {
   BackendConnectionState,
   BackendHealth,
@@ -208,10 +209,12 @@ export function useBackendWakeup(params?: {
   }, [clearScheduled, executePoll]);
 
   const retryConnection = useCallback(() => {
+    if (isFrontendMaintenanceMode()) return;
     startWakeupCycle();
   }, [startWakeupCycle]);
 
   const refreshHealthNow = useCallback(async () => {
+    if (isFrontendMaintenanceMode()) return;
     try {
       const health = await checkBackendHealth();
       if (!mountedRef.current) return;
@@ -237,6 +240,10 @@ export function useBackendWakeup(params?: {
   }, []);
 
   useEffect(() => {
+    if (isFrontendMaintenanceMode()) {
+      clearScheduled();
+      return;
+    }
     mountedRef.current = true;
     startWakeupCycle();
     return () => {

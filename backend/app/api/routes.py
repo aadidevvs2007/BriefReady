@@ -121,9 +121,9 @@ def _rate_limit_response(
     )
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 def health_check(settings: Settings = Depends(get_settings)) -> dict:
-    """Return liveness health and non-secret Gemini/Turnstile readiness flags."""
+    """Return liveness health and non-secret Gemini/Turnstile/maintenance flags."""
     configured, detail = validate_gemini_configuration(settings)
     turnstile_ok, _ = validate_turnstile_configuration(settings)
     return {
@@ -131,6 +131,7 @@ def health_check(settings: Settings = Depends(get_settings)) -> dict:
         "service": settings.app_name,
         "version": settings.app_version,
         "app_env": settings.app_env,
+        "maintenance_mode": bool(settings.briefready_maintenance_mode),
         "gemini_configured": configured,
         "gemini_model": detail if configured else None,
         "turnstile_enabled": settings.turnstile_enabled,
@@ -139,7 +140,7 @@ def health_check(settings: Settings = Depends(get_settings)) -> dict:
     }
 
 
-@router.get("/ready")
+@router.api_route("/ready", methods=["GET", "HEAD"])
 def readiness_check(
     response: Response, settings: Settings = Depends(get_settings)
 ) -> dict:
@@ -153,7 +154,9 @@ def readiness_check(
             redis_reachable = False
 
     report = validate_production_readiness(settings, redis_reachable)
-    if settings.is_production and not report["ready"]:
+    if settings.briefready_maintenance_mode or (
+        settings.is_production and not report["ready"]
+    ):
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return report
 

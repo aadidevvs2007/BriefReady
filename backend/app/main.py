@@ -102,6 +102,46 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class MaintenanceModeMiddleware(BaseHTTPMiddleware):
+    """Block normal API traffic before route handlers while controlled maintenance is enabled."""
+
+    _ALLOWED_PATHS = frozenset({"/health", "/ready"})
+    _DEFAULT_MESSAGE = (
+        "BriefReady is temporarily unavailable for scheduled maintenance. Please try again shortly."
+    )
+
+    def __init__(self, app, settings: Settings) -> None:
+        super().__init__(app)
+        self.settings = settings
+
+    async def dispatch(self, request: Request, call_next):
+        if (
+            self.settings.briefready_maintenance_mode
+            and request.method != "OPTIONS"
+            and not (
+                request.url.path in self._ALLOWED_PATHS
+                and request.method in {"GET", "HEAD"}
+            )
+        ):
+            custom = self.settings.briefready_maintenance_message.strip()
+            msg = custom[:240] if custom else self._DEFAULT_MESSAGE
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={
+                    "Retry-After": "120",
+                    "Cache-Control": "no-store",
+                },
+                content={
+                    "detail": {
+                        "code": "MAINTENANCE_MODE",
+                        "message": msg,
+                        "preserve_input": True,
+                    }
+                },
+            )
+        return await call_next(request)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI instance."""
     active_settings = settings or get_settings()
@@ -136,6 +176,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
             },
         )
+
+    app.add_middleware(MaintenanceModeMiddleware, settings=active_settings)
 
     if active_settings.allowed_hosts_list:
         app.add_middleware(
