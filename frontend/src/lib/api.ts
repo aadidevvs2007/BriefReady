@@ -10,14 +10,29 @@ import type {
   ClientReviewResponseItem,
   CreateReviewLinkRequest,
   CreateReviewLinkResponse,
+  DiscardRevisionResponse,
+  FeedbackAnalyzeRequest,
+  FeedbackAnalyzeResponse,
+  FeedbackBatchDetailResponse,
+  FeedbackBatchListResponse,
+  FeedbackDraftGenerateRequest,
+  FeedbackDraftGenerateResponse,
+  FeedbackProposalListResponse,
+  FeedbackProposalStatus,
+  FeedbackProposalTriageRequest,
+  FeedbackProposalTriageResponse,
   OwnerReviewLinkRecord,
   PersistedProjectState,
   ProjectCreateOrUpdatePayload,
   ProjectMigrationResponse,
   ProjectReviewLinksListResponse,
+  ProjectRevisionListResponse,
+  ProjectRevisionMutationResponse,
+  ProjectRevisionRecord,
   PublicReviewInspectResponse,
   PublicReviewSubmitRequest,
   PublicReviewSubmitResponse,
+  RevisionCompareResponse,
   ReviewLinkPreviewResponse,
   SampleRequestPreset,
   UserProfile,
@@ -439,6 +454,269 @@ export async function submitPublicClientReview(
     referrerPolicy: "no-referrer",
     body: JSON.stringify(payload),
   });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function listProjectRevisions(
+  accessToken: string,
+  projectId: string
+): Promise<ProjectRevisionListResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function getProjectRevision(
+  accessToken: string,
+  projectId: string,
+  revisionId: string
+): Promise<ProjectRevisionRecord> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function compareProjectRevision(
+  accessToken: string,
+  projectId: string,
+  revisionId: string
+): Promise<RevisionCompareResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}/compare`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function createManualRevisionCheckpoint(
+  accessToken: string,
+  projectId: string,
+  payload: { expected_version: number; label?: string }
+): Promise<ProjectRevisionMutationResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/checkpoint`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify({
+        expected_version: payload.expected_version,
+        label: payload.label ?? "",
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function approveProjectRevision(
+  accessToken: string,
+  projectId: string,
+  revisionId: string,
+  payload: { expected_project_version: number }
+): Promise<ProjectRevisionMutationResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}/approve`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function discardProjectRevision(
+  accessToken: string,
+  projectId: string,
+  revisionId: string
+): Promise<DiscardRevisionResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}/discard`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function restoreProjectRevision(
+  accessToken: string,
+  projectId: string,
+  revisionId: string,
+  payload: {
+    expected_project_version: number;
+    replace_open_draft?: boolean;
+    label?: string;
+  }
+): Promise<ProjectRevisionMutationResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify({
+        expected_project_version: payload.expected_project_version,
+        replace_open_draft: payload.replace_open_draft ?? false,
+        label: payload.label ?? "",
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function analyzeProjectFeedback(
+  accessToken: string,
+  projectId: string,
+  payload: FeedbackAnalyzeRequest
+): Promise<FeedbackAnalyzeResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/analyze`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function listProjectFeedbackBatches(
+  accessToken: string,
+  projectId: string
+): Promise<FeedbackBatchListResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/batches`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function getProjectFeedbackBatch(
+  accessToken: string,
+  projectId: string,
+  batchId: string
+): Promise<FeedbackBatchDetailResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/batches/${encodeURIComponent(batchId)}`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function listProjectFeedbackProposals(
+  accessToken: string,
+  projectId: string,
+  options?: { batchId?: string; status?: FeedbackProposalStatus }
+): Promise<FeedbackProposalListResponse> {
+  const params = new URLSearchParams();
+  if (options?.batchId) params.set("batch_id", options.batchId);
+  if (options?.status) params.set("status", options.status);
+  const qs = params.toString();
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/proposals${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+      headers: authHeaders(accessToken),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function triageProjectFeedbackProposal(
+  accessToken: string,
+  projectId: string,
+  proposalId: string,
+  payload: FeedbackProposalTriageRequest
+): Promise<FeedbackProposalTriageResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/proposals/${encodeURIComponent(proposalId)}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return res.json();
+}
+
+export async function generateFeedbackRevisionDraft(
+  accessToken: string,
+  projectId: string,
+  batchId: string,
+  payload: FeedbackDraftGenerateRequest
+): Promise<FeedbackDraftGenerateResponse> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/projects/${encodeURIComponent(projectId)}/feedback/batches/${encodeURIComponent(batchId)}/generate-draft`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken, true),
+      body: JSON.stringify(payload),
+    }
+  );
   if (!res.ok) {
     throw await parseErrorResponse(res);
   }

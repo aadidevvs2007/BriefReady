@@ -26,6 +26,7 @@ import {
   previewProjectReviewLink,
   revokeProjectReviewLink,
 } from "@/lib/api";
+import { ClientFeedbackIntelligencePanel } from "@/components/brief/ClientFeedbackIntelligencePanel";
 import { ScopeSnapshotDocument } from "@/components/review/ScopeSnapshotDocument";
 import { useClipboard } from "@/hooks/useClipboard";
 import { Alert } from "@/components/ui/alert";
@@ -84,6 +85,7 @@ export function ClientReviewSharePanel({
     projectTitle,
     checklist,
     decisionLedger,
+    backendHealth,
     coreBackendReady,
     isCloudAuthEnabled,
     activeCloudVersion,
@@ -967,6 +969,18 @@ export function ClientReviewSharePanel({
                 })
               )}
             </div>
+
+            {isSavedInCloud && accessToken && (
+              <ClientFeedbackIntelligencePanel
+                projectId={analysis.analysis_id}
+                accessToken={accessToken}
+                isBackendReady={isBackendReady}
+                turnstileEnabled={Boolean(backendHealth?.turnstile_enabled)}
+                reviewLinks={reviewLinks}
+                loadingLinks={loadingLinks}
+                projectVersion={activeCloudVersion}
+              />
+            )}
           </>
         )}
       </CardContent>

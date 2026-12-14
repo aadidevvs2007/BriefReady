@@ -8,13 +8,17 @@ import {
   Copy,
   Download,
   FileArchive,
+  History,
   Plus,
   Printer,
   Share2,
   Trash2,
 } from "lucide-react";
 import { ClientReviewSharePanel } from "@/components/brief/ClientReviewSharePanel";
+import { RevisionComparisonDialog } from "@/components/brief/RevisionComparisonDialog";
+import { RevisionHistoryPanel } from "@/components/brief/RevisionHistoryPanel";
 import { useAnalysis } from "@/contexts/AnalysisContext";
+import { useOptionalAuth } from "@/contexts/AuthContext";
 import { useClipboard } from "@/hooks/useClipboard";
 import {
   formatBriefDocument,
@@ -100,12 +104,21 @@ export function EditableBriefView() {
     editedBriefFields,
     briefMergeConflicts,
     resolveBriefConflict,
+    openDraftRevision,
+    hasUnsavedCloudChanges,
   } = useAnalysis();
+  const auth = useOptionalAuth();
+  const accessToken = auth?.accessToken ?? "";
   const { copiedKey, copyText } = useClipboard();
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [effortError, setEffortError] = useState<string | null>(null);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  const [revisionsPanelOpen, setRevisionsPanelOpen] = useState(false);
+  const [compareOpenDraft, setCompareOpenDraft] = useState(false);
+  const [workspaceRevisionNotice, setWorkspaceRevisionNotice] = useState<
+    string | null
+  >(null);
   const [openMenu, setOpenMenu] = useState<"export" | "backup" | null>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -493,6 +506,18 @@ export function EditableBriefView() {
             <Button
               type="button"
               size="sm"
+              variant={revisionsPanelOpen ? "default" : "outline"}
+              data-testid="toggle-revisions-panel-btn"
+              onClick={() => setRevisionsPanelOpen((v) => !v)}
+              className="gap-1.5"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Revisions</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
               variant={sharePanelOpen ? "default" : "outline"}
               data-testid="share-for-review-btn"
               onClick={() => setSharePanelOpen((v) => !v)}
@@ -504,6 +529,86 @@ export function EditableBriefView() {
           </div>
         }
       />
+
+      {revisionsPanelOpen && (
+        <RevisionHistoryPanel onClose={() => setRevisionsPanelOpen(false)} />
+      )}
+
+      {workspaceRevisionNotice && (
+        <Alert
+          variant="success"
+          className="mb-6 print:hidden"
+          data-testid="workspace-revision-lifecycle-notice"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+            <span>{workspaceRevisionNotice}</span>
+            <button
+              type="button"
+              onClick={() => setWorkspaceRevisionNotice(null)}
+              className="text-xs font-medium underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </Alert>
+      )}
+
+      {openDraftRevision && (
+        <Alert
+          variant="warning"
+          className="mb-6 print:hidden"
+          data-testid="open-draft-workspace-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-amber-950">
+                Draft Revision #{openDraftRevision.revision_number} is pending review
+                {activeCloudVersion !== null &&
+                activeCloudVersion !== openDraftRevision.base_project_version
+                  ? " (now stale — working brief moved ahead)"
+                  : hasUnsavedCloudChanges
+                  ? " (unsaved workspace edits will make this draft stale if saved)"
+                  : ""}
+              </p>
+              <p className="text-xs text-amber-900">
+                Your current working brief stays unchanged until you inspect and
+                explicitly approve the draft. Modifying and saving the working brief
+                while a draft is open will make the draft stale.
+              </p>
+            </div>
+            {accessToken && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setCompareOpenDraft(true)}
+                data-testid="banner-review-open-draft-btn"
+              >
+                Review Draft Changes
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
+
+      {accessToken && openDraftRevision && (
+        <RevisionComparisonDialog
+          projectId={analysis.analysis_id}
+          revisionId={openDraftRevision.id}
+          accessToken={accessToken}
+          isOpen={compareOpenDraft}
+          onClose={() => setCompareOpenDraft(false)}
+          onApproved={(revNum) =>
+            setWorkspaceRevisionNotice(
+              `Approved Revision #${revNum}. Your brief, readiness score, and decision ledger now reflect the updated scope.`
+            )
+          }
+          onDiscarded={(revNum) =>
+            setWorkspaceRevisionNotice(
+              `Discarded draft Revision #${revNum}. Current working brief remains untouched and accepted proposals can be regenerated anytime.`
+            )
+          }
+        />
+      )}
 
       {sharePanelOpen && (
         <ClientReviewSharePanel onClose={() => setSharePanelOpen(false)} />

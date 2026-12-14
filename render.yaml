@@ -1,3 +1,16 @@
+# LEGACY SINGAPORE BLUEPRINT ONLY — DO NOT SYNC TO OREGON PRODUCTION.
+#
+# Retained service represented by this file:
+#   - briefready-api (Singapore): https://briefready-api-n3c9.onrender.com
+# Active production service (DO NOT overwrite via Blueprint sync):
+#   - briefready-api-oregon (Oregon / US West): https://briefready-j8gb.onrender.com
+#     Managed directly via Render Dashboard with GEMINI_MODEL=gemini-3.5-flash-lite,
+#     GEMINI_TIMEOUT_SECONDS=180.0, Supabase Auth/Review/Revision env vars,
+#     TURNSTILE_REVIEW_ACTION=briefready_review, BRIEFREADY_MAINTENANCE_MODE, and
+#     SCHEMA_CAPABILITY_CACHE_TTL_SECONDS.
+#
+# See docs/deployment.md (Steps 4, 6, and 7) before changing any Render configuration.
+
 services:
   - type: web
     name: briefready-api

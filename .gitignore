@@ -26,6 +26,8 @@ env/
 # Node.js / Next.js build & dependency directories
 node_modules/
 .next/
+.next-e2e-auth/
+tsconfig.e2e-auth.json
 out/
 dist/
 build/

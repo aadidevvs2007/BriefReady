@@ -1,0 +1,239 @@
+{
+  "deletion_key_cases": [
+    {
+      "item": {
+        "id": "DEL-001",
+        "title": "SSO Auth Module",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-001",
+        "completed": false,
+        "estimated_hours": 8
+      },
+      "expected_key": "req:REQ-001"
+    },
+    {
+      "item": {
+        "id": "DEL-CUSTOM-abc123",
+        "title": "Security Pen-Test Signoff",
+        "confirmed": true,
+        "status_label": "User-added",
+        "source_requirement_id": null,
+        "completed": true,
+        "estimated_hours": 6
+      },
+      "expected_key": "custom:DEL-CUSTOM-abc123"
+    },
+    {
+      "item": {
+        "id": "DEL-002",
+        "title": "Hosting Environment (To be confirmed)",
+        "confirmed": false,
+        "status_label": "To be confirmed",
+        "source_requirement_id": null,
+        "completed": false,
+        "estimated_hours": null
+      },
+      "expected_key": "stem:hosting environment"
+    },
+    {
+      "item": {
+        "id": "DEL-003",
+        "title": "Launch Target: July 10",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": null,
+        "completed": true,
+        "estimated_hours": 4
+      },
+      "expected_key": "stem:launch target"
+    }
+  ],
+  "checklist_merge_case": {
+    "current_checklist": [
+      {
+        "id": "DEL-001",
+        "title": "Legacy Auth Flow",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-001",
+        "completed": true,
+        "estimated_hours": 12
+      },
+      {
+        "id": "DEL-002",
+        "title": "Removed Reporting Export",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-002",
+        "completed": false,
+        "estimated_hours": 5
+      },
+      {
+        "id": "DEL-003",
+        "title": "Hosting Tier (To be confirmed)",
+        "confirmed": false,
+        "status_label": "To be confirmed",
+        "source_requirement_id": null,
+        "completed": false,
+        "estimated_hours": 3
+      },
+      {
+        "id": "DEL-CUSTOM-999",
+        "title": "Client Brand Kit Handover",
+        "confirmed": true,
+        "status_label": "User-added",
+        "source_requirement_id": null,
+        "completed": true,
+        "estimated_hours": 2.5
+      }
+    ],
+    "rebuilt_checklist": [
+      {
+        "id": "DEL-002",
+        "title": "SSO Auth Flow",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-001",
+        "completed": false,
+        "estimated_hours": null
+      },
+      {
+        "id": "DEL-003",
+        "title": "Removed Reporting Export",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-002",
+        "completed": false,
+        "estimated_hours": null
+      },
+      {
+        "id": "DEL-001",
+        "title": "Hosting Tier: AWS ECS Fargate",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": null,
+        "completed": false,
+        "estimated_hours": null
+      },
+      {
+        "id": "DEL-004",
+        "title": "CSV Analytics Export",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-004",
+        "completed": false,
+        "estimated_hours": 6
+      }
+    ],
+    "removed_checklist_ids": ["req:REQ-002", "DEL-002"],
+    "expected_checklist": [
+      {
+        "id": "DEL-001",
+        "title": "SSO Auth Flow",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-001",
+        "completed": true,
+        "estimated_hours": 12
+      },
+      {
+        "id": "DEL-003",
+        "title": "Hosting Tier: AWS ECS Fargate",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": null,
+        "completed": false,
+        "estimated_hours": 3
+      },
+      {
+        "id": "DEL-004",
+        "title": "CSV Analytics Export",
+        "confirmed": true,
+        "status_label": "Confirmed",
+        "source_requirement_id": "REQ-004",
+        "completed": false,
+        "estimated_hours": 6
+      },
+      {
+        "id": "DEL-CUSTOM-999",
+        "title": "Client Brand Kit Handover",
+        "confirmed": true,
+        "status_label": "User-added",
+        "source_requirement_id": null,
+        "completed": true,
+        "estimated_hours": 2.5
+      }
+    ]
+  },
+  "brief_merge_case": {
+    "current_brief": {
+      "project_overview": "Owner manually polished overview paragraph.",
+      "project_objectives": ["Keep launch lean"],
+      "confirmed_requirements": [
+        "[REQ-001] Auth Flow — Owner edited wording"
+      ],
+      "confirmed_deliverables": ["[REQ-001] Auth Flow"],
+      "functional_features": ["[REQ-001] Auth Flow"],
+      "constraints_and_deadlines": ["Manual constraint: EU region only"],
+      "responsibilities": ["Client provides logo"],
+      "outstanding_decisions": ["[DEC-002] Payment Gateway — Owner edited note"],
+      "draft_acceptance_criteria_suggestions": ["[Draft] Login works"],
+      "optional_ai_suggestions": ["Add telemetry"],
+      "traceability_notes": ["REQ-001 (CONFIRMED): \"secure SSO\" — Manual note"]
+    },
+    "rebuilt_brief": {
+      "project_overview": "AI overview updated from feedback.",
+      "project_objectives": ["Updated AI objective"],
+      "confirmed_requirements": [
+        "[REQ-001] Auth Flow — Original",
+        "[Confirmed Decision DEC-003] Add CSV export -> Client response: Required for billing"
+      ],
+      "confirmed_deliverables": ["[REQ-001] Auth Flow", "[REQ-004] CSV Export"],
+      "functional_features": ["[REQ-001] Auth Flow", "[REQ-004] CSV Export"],
+      "constraints_and_deadlines": [
+        "Manual constraint: EU region only",
+        "[REQ-005] Target Launch: July 10"
+      ],
+      "responsibilities": ["Owner & client joint QA"],
+      "outstanding_decisions": ["No unresolved decisions remaining."],
+      "draft_acceptance_criteria_suggestions": ["New criteria"],
+      "optional_ai_suggestions": ["New suggestion"],
+      "traceability_notes": [
+        "REQ-001 (CONFIRMED): \"secure SSO\" — Manual note",
+        "REQ-004 (CONFIRMED): [Feedback Proposal fprop_1] \"add CSV export\""
+      ]
+    },
+    "edited_fields": {
+      "project_overview": true,
+      "constraints_and_deadlines": true,
+      "confirmed_requirements": true,
+      "outstanding_decisions": true,
+      "traceability_notes": true
+    },
+    "targeted_fields": ["constraints_and_deadlines"],
+    "expected_brief": {
+      "project_overview": "Owner manually polished overview paragraph.",
+      "project_objectives": ["Updated AI objective"],
+      "confirmed_requirements": [
+        "[REQ-001] Auth Flow — Owner edited wording"
+      ],
+      "confirmed_deliverables": ["[REQ-001] Auth Flow", "[REQ-004] CSV Export"],
+      "functional_features": ["[REQ-001] Auth Flow", "[REQ-004] CSV Export"],
+      "constraints_and_deadlines": ["Manual constraint: EU region only"],
+      "responsibilities": ["Owner & client joint QA"],
+      "outstanding_decisions": ["[DEC-002] Payment Gateway — Owner edited note"],
+      "draft_acceptance_criteria_suggestions": ["New criteria"],
+      "optional_ai_suggestions": ["New suggestion"],
+      "traceability_notes": [
+        "REQ-001 (CONFIRMED): \"secure SSO\" — Manual note",
+        "REQ-004 (CONFIRMED): [Feedback Proposal fprop_1] \"add CSV export\""
+      ]
+    },
+    "expected_conflict_ids": [
+      "conflict-constraints-and-deadlines",
+      "conflict-confirmed-requirements",
+      "conflict-outstanding-decisions"
+    ]
+  }
+}
