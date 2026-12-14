@@ -163,7 +163,7 @@ def _rate_limit_response(
     )
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 def health_check(settings: Settings = Depends(get_settings)) -> dict:
     """Return liveness health and non-secret Gemini/Turnstile/maintenance flags."""
     configured, detail = validate_gemini_configuration(settings)
@@ -218,7 +218,7 @@ def _require_schema_capability(
         )
 
 
-@router.get("/ready")
+@router.api_route("/ready", methods=["GET", "HEAD"])
 def readiness_check(
     request: Request,
     response: Response,

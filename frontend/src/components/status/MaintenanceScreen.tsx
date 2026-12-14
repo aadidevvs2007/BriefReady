@@ -48,8 +48,8 @@ export function MaintenanceScreen() {
             aria-hidden="true"
           />
           <span>
-            Interactive workspace actions are paused while updates complete so
-            no edits or review submissions are lost.
+            Interactive workspace and review actions are paused while updates
+            complete so no edits or review submissions are lost.
           </span>
         </div>
       </div>
