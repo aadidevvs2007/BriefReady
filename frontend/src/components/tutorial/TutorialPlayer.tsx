@@ -223,9 +223,12 @@ export function TutorialPlayer() {
       data-testid="tutorial-player-root"
       className="print:hidden"
     >
-      {/* Collapsed Persistent Bottom-Left Launcher */}
+      {/* Collapsed Launcher: in-flow non-overlapping bar on mobile, fixed corner pill on tablet/desktop */}
       {isCollapsed && (
-        <div className="fixed bottom-4 left-4 z-40">
+        <div
+          data-testid="tutorial-launcher-container"
+          className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 md:fixed md:bottom-4 md:left-4 md:z-40 md:block md:border-0 md:bg-transparent md:p-0"
+        >
           <button
             ref={launcherBtnRef}
             type="button"
@@ -233,14 +236,19 @@ export function TutorialPlayer() {
             aria-label="Open BriefReady walkthrough video tutorial"
             aria-expanded="false"
             onClick={handleOpenMini}
-            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 shadow-lg transition-colors hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none"
+            className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full border border-indigo-700 bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md transition-colors hover:border-indigo-800 hover:bg-indigo-700 active:bg-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 motion-reduce:transition-none"
           >
-            <PlayCircle className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/15 ring-1 ring-white/25">
+              <PlayCircle className="h-5 w-5 text-white" aria-hidden="true" />
+            </span>
             <span>Tutorial</span>
-            <span className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 sm:inline">
+            <span className="hidden rounded-full bg-indigo-700/90 px-2 py-0.5 text-[11px] font-medium text-indigo-50 sm:inline">
               {formatTime(effectiveDuration)}
             </span>
           </button>
+          <span className="text-xs font-medium text-slate-600 sm:hidden">
+            Full workflow walkthrough · {formatTime(effectiveDuration)}
+          </span>
         </div>
       )}
 

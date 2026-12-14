@@ -331,9 +331,13 @@ describe("Round 2 StartupGate, 5-Stage Navigation & Intelligence Provenance", ()
       screen.getByText("AI Suggested Options — Client Confirmation Required")
     ).toBeInTheDocument();
     expect(screen.getByText("Human Confirmed")).toBeInTheDocument();
-    expect(
-      screen.getByText("Deterministic Scope Assessment")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Deterministic Scope Assessment")).toBeInTheDocument();
     expect(screen.getByText("Manually Edited")).toBeInTheDocument();
+
+    const guideButton = screen.getByRole("button", { name: /Guide/i });
+    expect(guideButton).toHaveAttribute("aria-label", "Open BriefReady Guide");
+    expect(guideButton.className).toContain("bg-indigo-50/70");
+    expect(guideButton.className).toContain("border-indigo-200/80");
+    expect(guideButton.className).toContain("focus-visible:ring-2");
   });
 });

@@ -105,6 +105,17 @@ describe("TutorialPlayer", () => {
       const { unmount } = render(<TutorialPlayer />);
       const launcher = screen.getByTestId("tutorial-launcher-btn");
       expect(launcher).toBeInTheDocument();
+      const container = screen.getByTestId("tutorial-launcher-container");
+      expect(container.className).not.toMatch(/(?:^|\s)fixed(?:\s|$)/);
+      expect(container.className).toContain("md:fixed");
+      expect(container.className).toContain("md:bottom-4");
+      expect(container.className).toContain("md:left-4");
+      expect(launcher.className).toContain("bg-indigo-600");
+      expect(launcher.className).toContain("min-h-[44px]");
+      expect(launcher.className).toContain("focus-visible:ring-2");
+      expect(launcher.querySelector("svg")?.getAttribute("class")).toContain(
+        "h-5 w-5"
+      );
       const video = screen.getByTestId("tutorial-video-element") as HTMLVideoElement;
       expect(video.autoplay).toBe(false);
       expect(playSpy).not.toHaveBeenCalled();
