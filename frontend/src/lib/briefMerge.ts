@@ -19,6 +19,26 @@ const DESCRIPTIVE_BRIEF_FIELDS: Array<keyof GeneratedBrief> = [
   "optional_ai_suggestions",
 ];
 
+const BRIEF_FIELD_LABELS: Partial<Record<keyof GeneratedBrief, string>> = {
+  project_overview: "1. Project Overview",
+  project_objectives: "2. Project Objectives",
+  confirmed_requirements: "3. Confirmed Requirements",
+  confirmed_deliverables: "4. Confirmed Deliverables",
+  functional_features: "5. Functional Features",
+  constraints_and_deadlines: "6. Constraints and Deadlines",
+  responsibilities: "7. Responsibilities",
+  outstanding_decisions: "8. Outstanding Decisions (To Be Confirmed)",
+  draft_acceptance_criteria_suggestions: "9. Draft Acceptance Criteria Suggestions",
+  optional_ai_suggestions: "10. Optional AI Suggestions",
+};
+
+function toBriefLines(value: string | string[]): string[] {
+  if (typeof value === "string") {
+    return value.trim() ? [value] : [];
+  }
+  return value.map((item) => String(item));
+}
+
 function normalizeStem(title: string): string {
   return title
     .replace(/\s*\(To be confirmed\)\s*$/i, "")
@@ -123,11 +143,14 @@ export function buildLocalFallbackRebuiltBrief(
     }
   }
 
-  const baseTraceability = analysis.requirements.map((r) =>
-    r.evidence_verified && r.evidence_quote
+  const baseTraceability = analysis.requirements.map((r) => {
+    if (r.evidence_source === "client_feedback" && r.feedback_provenance) {
+      return `${r.id} (${r.status}): [Client Feedback ${r.feedback_provenance.proposal_id} / ${r.feedback_provenance.source_response_id} #${r.feedback_provenance.source_snapshot_hash.slice(0, 8)}] "${r.feedback_provenance.verbatim_quote}"`;
+    }
+    return r.evidence_verified && r.evidence_quote
       ? `${r.id} (${r.status}): "${r.evidence_quote}"`
-      : `${r.id} (${r.status}): No verified verbatim quote`
-  );
+      : `${r.id} (${r.status}): No verified verbatim quote`;
+  });
 
   const brief: GeneratedBrief = {
     ...analysis.generated_brief,
@@ -228,19 +251,55 @@ export function mergeBriefPreservingEdits(params: {
   rebuiltBrief: GeneratedBrief;
   editedFields: EditableBriefFieldsMap;
   existingConflicts: BriefMergeConflict[];
+  targetedFields?: Array<keyof GeneratedBrief>;
 }): { mergedBrief: GeneratedBrief; conflicts: BriefMergeConflict[] } {
-  const { currentBrief, rebuiltBrief, editedFields, existingConflicts } = params;
+  const {
+    currentBrief,
+    rebuiltBrief,
+    editedFields,
+    existingConflicts,
+    targetedFields = [],
+  } = params;
   if (!currentBrief) {
     return { mergedBrief: rebuiltBrief, conflicts: existingConflicts };
   }
 
   const mergedBrief: GeneratedBrief = { ...rebuiltBrief };
   const nextConflicts = [...existingConflicts];
+  const targetedSet = new Set<keyof GeneratedBrief>(targetedFields);
 
-  // 1. Preserve user-edited descriptive fields cleanly
+  // 1. Preserve user-edited descriptive fields cleanly (surface conflict only when directly targeted)
   for (const field of DESCRIPTIVE_BRIEF_FIELDS) {
     if (editedFields[field]) {
       (mergedBrief[field] as GeneratedBrief[typeof field]) = currentBrief[field];
+      if (
+        targetedSet.has(field) &&
+        JSON.stringify(currentBrief[field]) !== JSON.stringify(rebuiltBrief[field])
+      ) {
+        const fieldLabel = BRIEF_FIELD_LABELS[field] ?? String(field);
+        const currentLines = toBriefLines(currentBrief[field]);
+        const rebuiltLines = toBriefLines(rebuiltBrief[field]);
+        const currentSet = new Set(currentLines);
+        const newLines =
+          field === "project_overview"
+            ? rebuiltLines
+            : rebuiltLines.filter((line) => !currentSet.has(line));
+        if (newLines.length > 0) {
+          const conflictId = `conflict-${String(field).replace(/_/g, "-")}`;
+          const conflictObj: BriefMergeConflict = {
+            id: conflictId,
+            field,
+            fieldLabel,
+            userEditedLines: currentLines,
+            newlyConfirmedLines: newLines,
+            message: `You manually edited '${fieldLabel}' while accepted client feedback updated this section. Your manual text was preserved; review and merge the suggested update below.`,
+            createdAt: new Date().toISOString(),
+          };
+          const idx = nextConflicts.findIndex((c) => c.id === conflictId);
+          if (idx >= 0) nextConflicts[idx] = conflictObj;
+          else nextConflicts.push(conflictObj);
+        }
+      }
     }
   }
 
@@ -262,7 +321,9 @@ export function mergeBriefPreservingEdits(params: {
     const currentSet = new Set(currentBrief.confirmed_requirements);
     const newConfirmations = rebuiltBrief.confirmed_requirements.filter(
       (line) =>
-        line.startsWith("[Confirmed ") && !currentSet.has(line)
+        (line.startsWith("[Confirmed ") ||
+          targetedSet.has("confirmed_requirements")) &&
+        !currentSet.has(line)
     );
     if (newConfirmations.length > 0) {
       const conflictId = "conflict-confirmed-requirements";

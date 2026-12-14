@@ -22,6 +22,18 @@ export interface EvidenceMatch {
   matched_text: string;
 }
 
+export interface FeedbackProvenance {
+  batch_id: string;
+  proposal_id: string;
+  source_response_id: string;
+  source_review_link_id: string;
+  source_snapshot_hash: string;
+  verbatim_quote: string;
+  quote_verified: boolean;
+  owner_status: "accepted" | "edited";
+  feedback_updated_at?: string | null;
+}
+
 export interface Requirement {
   id: string;
   title: string;
@@ -36,6 +48,8 @@ export interface Requirement {
   explanation: string;
   priority: PriorityLevel | null;
   manually_reviewed: boolean;
+  evidence_source?: "original_request" | "client_feedback";
+  feedback_provenance?: FeedbackProvenance | null;
 }
 
 export interface MissingDecision {
@@ -179,6 +193,7 @@ export interface BackendHealth {
   service: string;
   version: string;
   app_env?: string;
+  maintenance_mode?: boolean;
   gemini_configured: boolean;
   gemini_model: string | null;
   turnstile_enabled?: boolean;
@@ -188,9 +203,11 @@ export interface BackendHealth {
 
 export interface BackendReadiness {
   ready: boolean;
+  maintenance_mode?: boolean;
   app_env: string;
   checks: Record<string, boolean | null>;
   issues: string[];
+  capabilities?: Record<string, boolean>;
 }
 
 export type BackendConnectionState =
@@ -515,6 +532,23 @@ export interface ScopeChangeRecord {
   status: "proposed" | "applied" | "cancelled";
 }
 
+export interface RemovedRequirementRecord {
+  id: string;
+  title: string;
+  description: string;
+  category: RequirementCategory;
+  previous_status: ClassificationStatus;
+  evidence_source?: "original_request" | "client_feedback";
+  evidence_quote?: string | null;
+  feedback_provenance?: FeedbackProvenance | null;
+  removed_by_proposal_id?: string | null;
+  removed_by_batch_id?: string | null;
+  source_response_id?: string | null;
+  source_snapshot_hash?: string | null;
+  rationale: string;
+  removed_at: string;
+}
+
 export interface PersistedProjectState {
   version: 1;
   projectTitle?: string | null;
@@ -531,6 +565,7 @@ export interface PersistedProjectState {
   briefMergeConflicts?: BriefMergeConflict[];
   traceabilityLinks?: UserTraceabilityLink[];
   scopeChangeHistory?: ScopeChangeRecord[];
+  removedRequirements?: RemovedRequirementRecord[];
   updatedAt: string;
 }
 
@@ -542,6 +577,8 @@ export interface CloudProjectSummary {
   snippet: string;
   schema_version: number;
   version: number;
+  state_hash?: string | null;
+  current_revision_id?: string | null;
   readiness_score: number;
   readiness_classification: ReadinessClassification;
   unresolved_decisions: number;
@@ -552,6 +589,106 @@ export interface CloudProjectSummary {
   last_opened_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type RevisionKind =
+  | "initial"
+  | "manual_checkpoint"
+  | "feedback_rerun"
+  | "restore";
+
+export type RevisionStatus = "draft" | "approved" | "discarded";
+
+export interface ProjectRevisionSummary {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  revision_number: number;
+  revision_kind: RevisionKind;
+  status: RevisionStatus;
+  label: string;
+  snapshot_project_name?: string | null;
+  snapshot_project_type?: string;
+  snapshot_snippet?: string;
+  snapshot_readiness_score?: number;
+  snapshot_readiness_classification?: ReadinessClassification;
+  snapshot_unresolved_decisions?: number;
+  snapshot_total_decisions?: number;
+  parent_revision_id: string | null;
+  restored_from_revision_id: string | null;
+  base_project_version: number;
+  base_state_hash: string;
+  snapshot_schema_version: number;
+  snapshot_hash: string;
+  created_at: string;
+  approved_at: string | null;
+  approved_by: string | null;
+  discarded_at: string | null;
+  discarded_by: string | null;
+}
+
+export interface BaselineProjectMetadata {
+  project_name: string;
+  project_type: string;
+  snippet: string;
+  version: number;
+  state_hash: string;
+  current_revision_id: string | null;
+  readiness_score: number;
+  readiness_classification: ReadinessClassification;
+  unresolved_decisions: number;
+  total_decisions: number;
+  is_example: boolean;
+  schema_version: number;
+}
+
+export interface FeedbackSkippedOperationItem {
+  proposal_id: string;
+  operation_type: string;
+  target_id?: string | null;
+  code: string;
+  reason: string;
+}
+
+export interface RevisionReviewMetadata {
+  batch_id?: string | null;
+  revision_summary?: string;
+  applied_proposal_ids?: string[];
+  skipped_proposals?: FeedbackSkippedProposalItem[];
+  skipped_operations?: FeedbackSkippedOperationItem[];
+  reapproval_decision_ids?: string[];
+  deliverable_changes?: FeedbackDeliverableChangeItem[];
+  warnings?: string[];
+  source_snapshot_warnings?: string[];
+  model_used?: string | null;
+  readiness_before?: ReadinessAssessment | null;
+  readiness_after?: ReadinessAssessment | null;
+  generated_at?: string | null;
+  stale_batch_rebase_used?: boolean;
+}
+
+export interface ProjectRevisionRecord extends ProjectRevisionSummary {
+  snapshot_state: PersistedProjectState;
+  base_snapshot_schema_version?: number | null;
+  base_snapshot_state?: PersistedProjectState | null;
+  base_project_metadata?: BaselineProjectMetadata | null;
+  review_metadata?: RevisionReviewMetadata;
+}
+
+export interface ProjectRevisionListResponse {
+  project_id: string;
+  current_revision_id: string | null;
+  current_project_version: number;
+  revisions: ProjectRevisionSummary[];
+}
+
+export interface ProjectRevisionMutationResponse {
+  project: CloudProjectRecord;
+  revision: ProjectRevisionSummary;
+}
+
+export interface DiscardRevisionResponse {
+  revision: ProjectRevisionSummary;
 }
 
 export interface CloudProjectRecord extends CloudProjectSummary {
@@ -738,4 +875,203 @@ export interface PublicReviewSubmitResponse {
   duplicate: boolean;
   review_status: ReviewLinkStoredStatus;
   response: PublicClientReviewResponseItem;
+}
+
+export type FeedbackProposalType =
+  | "add_requirement"
+  | "modify_requirement"
+  | "remove_requirement"
+  | "clarify_decision"
+  | "add_deliverable"
+  | "modify_constraint";
+
+export type FeedbackProposalStatus =
+  | "pending"
+  | "accepted"
+  | "edited"
+  | "rejected";
+
+export interface SourceFeedbackResponseRecord {
+  id: string;
+  review_link_id: string;
+  project_id: string;
+  snapshot_hash: string;
+  snapshot_version: number;
+  response_type: ReviewResponseType;
+  client_display_name: string;
+  comment: string;
+  target_item_type: ReviewTargetType;
+  target_item_id: string | null;
+  created_at: string;
+}
+
+export interface FeedbackProposalRecord {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  batch_id: string;
+  source_response_id: string;
+  source_review_link_id: string;
+  source_snapshot_hash: string;
+  verbatim_quote: string;
+  quote_verified: boolean;
+  verification_failure_reason: string;
+  proposal_type: FeedbackProposalType;
+  target_entity_id: string | null;
+  proposed_title: string;
+  proposed_description: string;
+  rationale: string;
+  impact_summary: string;
+  owner_status: FeedbackProposalStatus;
+  owner_edited_title: string | null;
+  owner_edited_description: string | null;
+  owner_confirmation_note: string;
+  linked_decision_id: string | null;
+  incorporated_revision_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  source_comment: string;
+  source_client_display_name: string;
+  source_response_type?: ReviewResponseType | null;
+  source_target_item_type?: ReviewTargetType | null;
+  source_target_item_id?: string | null;
+  source_created_at?: string | null;
+}
+
+export interface FeedbackBatchSummary {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  base_revision_id: string;
+  base_project_version: number;
+  base_state_hash: string;
+  model_name: string;
+  usage_metadata?: TokenUsageMetadata | null;
+  status: "completed";
+  response_ids: string[];
+  proposal_count: number;
+  verified_count: number;
+  pending_count: number;
+  accepted_count: number;
+  edited_count: number;
+  rejected_count: number;
+  created_at: string;
+}
+
+export interface FeedbackAnalyzeRequest {
+  response_ids: string[];
+  privacy_acknowledged: boolean;
+  turnstile_token?: string | null;
+}
+
+export interface FeedbackAnalyzeResponse {
+  batch: FeedbackBatchSummary;
+  proposals: FeedbackProposalRecord[];
+  rejected_ungrounded_count: number;
+}
+
+export interface FeedbackBatchListResponse {
+  project_id: string;
+  batches: FeedbackBatchSummary[];
+}
+
+export interface FeedbackBatchDetailResponse {
+  batch: FeedbackBatchSummary;
+  source_responses: SourceFeedbackResponseRecord[];
+  proposals: FeedbackProposalRecord[];
+}
+
+export interface FeedbackProposalListResponse {
+  project_id: string;
+  proposals: FeedbackProposalRecord[];
+}
+
+export interface FeedbackProposalTriageRequest {
+  status: FeedbackProposalStatus;
+  edited_title?: string | null;
+  edited_description?: string | null;
+  confirmation_note?: string;
+  linked_decision_id?: string | null;
+}
+
+export interface FeedbackProposalTriageResponse {
+  proposal: FeedbackProposalRecord;
+}
+
+export interface FeedbackDraftGenerateRequest {
+  expected_project_version: number;
+  selected_proposal_ids?: string[] | null;
+  replace_existing_draft?: boolean;
+  allow_stale_batch_rebase?: boolean;
+  privacy_acknowledged: boolean;
+  turnstile_token?: string | null;
+  label?: string;
+}
+
+export interface FeedbackSkippedProposalItem {
+  proposal_id: string;
+  code: string;
+  reason: string;
+}
+
+export interface FeedbackDeliverableChangeItem {
+  deliverable_id: string;
+  title: string;
+  action: "added" | "modified" | "removed";
+  estimated_hours?: number | null;
+  source_proposal_id: string;
+}
+
+export interface FeedbackDraftGenerateResponse {
+  revision: ProjectRevisionRecord;
+  revision_summary: string;
+  applied_proposal_ids: string[];
+  skipped_proposals: FeedbackSkippedProposalItem[];
+  skipped_operations?: FeedbackSkippedOperationItem[];
+  added_requirement_ids: string[];
+  modified_requirement_ids: string[];
+  removed_requirement_ids: string[];
+  deliverable_changes: FeedbackDeliverableChangeItem[];
+  readiness_before: ReadinessAssessment;
+  readiness_after: ReadinessAssessment;
+  reapproval_decision_ids: string[];
+  brief_merge_conflicts: BriefMergeConflict[];
+  warnings: string[];
+  model_used?: string | null;
+  usage_metadata?: TokenUsageMetadata | null;
+}
+
+export interface ComparisonReviewLinkSummary {
+  id: string;
+  snapshot_version: number;
+  snapshot_hash: string;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface RevisionCompareResponse {
+  project_id: string;
+  current_revision_id: string | null;
+  current_project_version: number;
+  current_state_hash: string | null;
+  revision: ProjectRevisionRecord;
+  baseline_available: boolean;
+  baseline_exact: boolean;
+  baseline_source:
+    | "revision_baseline"
+    | "parent_revision_hash_match"
+    | "unavailable";
+  baseline_unavailable_reason: string | null;
+  baseline_state: PersistedProjectState | null;
+  baseline_project_metadata: BaselineProjectMetadata | null;
+  review_metadata: RevisionReviewMetadata;
+  applied_lineage_proposal_ids: string[];
+  applied_proposals: FeedbackProposalRecord[];
+  skipped_proposals: FeedbackProposalRecord[];
+  source_responses: SourceFeedbackResponseRecord[];
+  review_links: ComparisonReviewLinkSummary[];
+  is_stale_draft: boolean;
+  stale_reasons: string[];
+  lineage_mismatch_warning: string | null;
 }

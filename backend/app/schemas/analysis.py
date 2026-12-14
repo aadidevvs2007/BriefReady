@@ -54,6 +54,20 @@ class EvidenceMatch(BaseModel):
     matched_text: str
 
 
+class FeedbackProvenance(BaseModel):
+    """Verified provenance tying a feedback-derived requirement change back to Phase 2."""
+
+    batch_id: str
+    proposal_id: str
+    source_response_id: str
+    source_review_link_id: str
+    source_snapshot_hash: str
+    verbatim_quote: str
+    quote_verified: bool = True
+    owner_status: Literal["accepted", "edited"]
+    feedback_updated_at: Optional[str] = None
+
+
 class Requirement(BaseModel):
     """Extracted project requirement with verified source evidence."""
 
@@ -70,6 +84,8 @@ class Requirement(BaseModel):
     explanation: str
     priority: Optional[PriorityLevel] = None
     manually_reviewed: bool = False
+    evidence_source: Literal["original_request", "client_feedback"] = "original_request"
+    feedback_provenance: Optional[FeedbackProvenance] = None
 
 
 class MissingDecision(BaseModel):

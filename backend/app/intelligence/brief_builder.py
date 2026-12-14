@@ -339,12 +339,19 @@ def build_deterministic_brief(
         item.strip() for item in optional_ai_suggestions if item.strip()
     ]
 
-    traceability_notes = [
-        f"{r.id} ({r.status}): \"{r.evidence_quote}\""
-        if r.evidence_verified and r.evidence_quote
-        else f"{r.id} ({r.status}): No verified verbatim quote"
-        for r in requirements
-    ]
+    traceability_notes = []
+    for r in requirements:
+        if r.evidence_source == "client_feedback" and r.feedback_provenance is not None:
+            prov = r.feedback_provenance
+            traceability_notes.append(
+                f'{r.id} ({r.status}): [Client Feedback {prov.proposal_id} / {prov.source_response_id} #{prov.source_snapshot_hash[:8]}] "{prov.verbatim_quote}"'
+            )
+        elif r.evidence_verified and r.evidence_quote:
+            traceability_notes.append(f'{r.id} ({r.status}): "{r.evidence_quote}"')
+        else:
+            traceability_notes.append(
+                f"{r.id} ({r.status}): No verified verbatim quote"
+            )
     if deferred_or_excluded_notes:
         traceability_notes.extend(deferred_or_excluded_notes)
 

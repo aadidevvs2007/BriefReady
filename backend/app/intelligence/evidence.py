@@ -67,6 +67,38 @@ def verify_requirement_evidence(
     original_request: str, requirement: Requirement
 ) -> Requirement:
     """Validate and update evidence status on a single requirement."""
+    if requirement.evidence_source == "client_feedback":
+        prov = requirement.feedback_provenance
+        if (
+            prov is not None
+            and prov.quote_verified
+            and prov.verbatim_quote.strip()
+        ):
+            return requirement.model_copy(
+                update={
+                    "evidence_quote": prov.verbatim_quote.strip(),
+                    "evidence_matches": [],
+                    "evidence_verified": True,
+                    "verification_note": (
+                        f"Verified against client review response {prov.source_response_id} "
+                        f"(Proposal {prov.proposal_id}, snapshot #{prov.source_snapshot_hash[:8]})."
+                    ),
+                }
+            )
+        downgraded_status = (
+            "UNCLEAR" if requirement.status == "CONFIRMED" else requirement.status
+        )
+        return requirement.model_copy(
+            update={
+                "status": downgraded_status,
+                "evidence_matches": [],
+                "evidence_verified": False,
+                "verification_note": (
+                    "Feedback provenance lacks a verified client response quotation; flagged for review."
+                ),
+            }
+        )
+
     if requirement.status == "MISSING" and requirement.proposed_status == "MISSING":
         return requirement.model_copy(
             update={

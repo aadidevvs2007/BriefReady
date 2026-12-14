@@ -13,14 +13,19 @@ import {
   analyzeProjectRequest,
   analyzeSampleDemo,
   ApiError,
+  approveProjectRevision,
   createCloudExampleProject,
   createCloudProject,
+  createManualRevisionCheckpoint,
   deleteCloudProject,
+  discardProjectRevision,
   fetchSamplePresets,
   getCloudProject,
   listCloudProjects,
+  listProjectRevisions,
   migrateLocalProjectsToCloud,
   rebuildBrief,
+  restoreProjectRevision,
   updateCloudProject,
 } from "@/lib/api";
 import { useBackendWakeup } from "@/hooks/useBackendWakeup";
@@ -80,8 +85,11 @@ import type {
   PersistedProjectState,
   PersistedProjectSummary,
   ProjectMigrationResponse,
+  ProjectRevisionMutationResponse,
+  ProjectRevisionSummary,
   ProjectTraceabilityGraph,
   ReadinessAssessment,
+  RemovedRequirementRecord,
   Requirement,
   RiskSeverity,
   SampleRequestPreset,
@@ -206,6 +214,56 @@ interface AnalysisContextValue {
   cloudProjectsLoading: boolean;
   cloudProjectsError: string | null;
   activeCloudVersion: number | null;
+  activeCloudRevisionId: string | null;
+  projectRevisions: ProjectRevisionSummary[];
+  openDraftRevision: ProjectRevisionSummary | null;
+  hasUnsavedCloudChanges: boolean;
+  hasUnsavedProjectChanges: () => boolean;
+  discardUnsavedProjectChanges: () => Promise<{
+    ok: boolean;
+    error: string | null;
+  }>;
+  revisionSyncTick: number;
+  revisionsLoading: boolean;
+  revisionsError: string | null;
+  refreshProjectRevisions: () => Promise<ProjectRevisionSummary[]>;
+  createManualCheckpoint: (
+    label?: string
+  ) => Promise<ProjectRevisionMutationResponse | null>;
+  restoreHistoricalRevision: (
+    revisionId: string,
+    options?: {
+      replaceOpenDraft?: boolean;
+      label?: string;
+      discardUnsavedLocalChanges?: boolean;
+    }
+  ) => Promise<{
+    ok: boolean;
+    result: ProjectRevisionMutationResponse | null;
+    error: string | null;
+    code: string | null;
+  }>;
+  approveDraftRevision: (
+    revisionId: string,
+    options?: { discardUnsavedLocalChanges?: boolean }
+  ) => Promise<{
+    ok: boolean;
+    result: ProjectRevisionMutationResponse | null;
+    error: string | null;
+    code: string | null;
+    reconciledAfterNetworkError?: boolean;
+  }>;
+  discardDraftRevision: (revisionId: string) => Promise<{
+    ok: boolean;
+    revision: ProjectRevisionSummary | null;
+    error: string | null;
+  }>;
+  discardUnsavedLocalChangesAndReload: () => Promise<boolean>;
+  flushCloudSaveForRevisionAction: () => Promise<{
+    ok: boolean;
+    version: number | null;
+    error: string | null;
+  }>;
   cloudSyncStatus: CloudSyncStatus;
   cloudSyncError: string | null;
   cloudConflictProject: CloudProjectRecord | null;
@@ -392,6 +450,9 @@ export function AnalysisProvider({
   const [scopeChangeHistory, setScopeChangeHistory] = useState<
     ScopeChangeRecord[]
   >([]);
+  const [removedRequirements, setRemovedRequirements] = useState<
+    RemovedRequirementRecord[]
+  >([]);
   const [focusedRequirementId, setFocusedRequirementId] = useState<
     string | null
   >(null);
@@ -405,6 +466,15 @@ export function AnalysisProvider({
   const [activeCloudVersion, setActiveCloudVersion] = useState<number | null>(
     null
   );
+  const [activeCloudRevisionId, setActiveCloudRevisionId] = useState<
+    string | null
+  >(null);
+  const [projectRevisions, setProjectRevisions] = useState<
+    ProjectRevisionSummary[]
+  >([]);
+  const [revisionSyncTick, setRevisionSyncTick] = useState(0);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [revisionsError, setRevisionsError] = useState<string | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] =
     useState<CloudSyncStatus>("idle");
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
@@ -464,10 +534,38 @@ export function AnalysisProvider({
   const cloudSavePromiseRef = useRef<Promise<boolean> | null>(null);
   const cloudSaveQueuedRef = useRef(false);
   const activeCloudVersionRef = useRef<number | null>(null);
+  const activeSessionEpochRef = useRef(0);
+  const projectLoadSeqRef = useRef(0);
+  const inFlightSaveRef = useRef<{
+    projectId: string;
+    expectedVersion: number | null;
+    submittedPayload: PersistedProjectState;
+  } | null>(null);
+  const lastSettledCloudRecordRef = useRef<CloudProjectRecord | null>(null);
+  const lastSaveFailureOutcomeRef = useRef<"rejected" | "ambiguous" | null>(
+    null
+  );
+  const suppressSaveReplayRef = useRef(false);
+  const cloudSyncStatusRef = useRef<CloudSyncStatus>("idle");
+  const cloudSyncErrorRef = useRef<string | null>(null);
+  const lastCloudSaveErrorRef = useRef<string | null>(null);
+  const isCloudAuthEnabledRef = useRef(isCloudAuthEnabled);
+  isCloudAuthEnabledRef.current = isCloudAuthEnabled;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const analysisRef = useRef(analysis);
+  analysisRef.current = analysis;
+  cloudSyncStatusRef.current = cloudSyncStatus;
+  cloudSyncErrorRef.current = cloudSyncError;
 
   const markCloudDirty = useCallback(() => {
     cloudDirtyRef.current = true;
+    suppressSaveReplayRef.current = false;
     if (isCloudAuthEnabled && currentUser) {
+      lastCloudSaveErrorRef.current = null;
+      if (cloudSyncStatusRef.current !== "conflict" && cloudSyncStatusRef.current !== "saving") {
+        cloudSyncStatusRef.current = "pending";
+      }
       setCloudSyncStatus((prev) =>
         prev === "conflict" || prev === "saving" ? prev : "pending"
       );
@@ -489,6 +587,7 @@ export function AnalysisProvider({
     briefMergeConflicts,
     traceabilityLinks,
     scopeChangeHistory,
+    removedRequirements,
   });
   latestSnapshotRef.current = {
     analysis,
@@ -505,6 +604,7 @@ export function AnalysisProvider({
     briefMergeConflicts,
     traceabilityLinks,
     scopeChangeHistory,
+    removedRequirements,
   };
 
   useEffect(() => {
@@ -512,13 +612,21 @@ export function AnalysisProvider({
   }, [activeCloudVersion]);
 
   const resetActiveWorkspaceState = useCallback(() => {
+    activeSessionEpochRef.current += 1;
+    projectLoadSeqRef.current += 1;
     if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
       window.clearTimeout(cloudSaveTimerRef.current);
       cloudSaveTimerRef.current = null;
     }
     cloudDirtyRef.current = false;
     cloudSaveQueuedRef.current = false;
+    suppressSaveReplayRef.current = false;
+    lastSettledCloudRecordRef.current = null;
+    lastSaveFailureOutcomeRef.current = null;
     activeCloudVersionRef.current = null;
+    cloudSyncStatusRef.current = "idle";
+    cloudSyncErrorRef.current = null;
+    lastCloudSaveErrorRef.current = null;
     setAnalysis(null);
     setEditableBrief(null);
     setChecklist([]);
@@ -530,6 +638,7 @@ export function AnalysisProvider({
     setBriefMergeConflicts([]);
     setTraceabilityLinks([]);
     setScopeChangeHistory([]);
+    setRemovedRequirements([]);
     setFocusedRequirementId(null);
     setActiveEvidence(null);
     setOriginalRequest("");
@@ -537,6 +646,10 @@ export function AnalysisProvider({
     setErrorMessage(null);
     setErrorCode(null);
     setActiveCloudVersion(null);
+    setActiveCloudRevisionId(null);
+    setProjectRevisions([]);
+    setRevisionsLoading(false);
+    setRevisionsError(null);
     setCloudSyncStatus("idle");
     setCloudSyncError(null);
     setCloudConflictProject(null);
@@ -584,6 +697,7 @@ export function AnalysisProvider({
       setBriefMergeConflicts(saved.briefMergeConflicts ?? []);
       setTraceabilityLinks(saved.traceabilityLinks ?? []);
       setScopeChangeHistory(saved.scopeChangeHistory ?? []);
+      setRemovedRequirements(saved.removedRequirements ?? []);
       setFocusedRequirementId(null);
       setOriginalRequest(saved.analysis.original_request);
       setOptionalProjectType(saved.analysis.project_type);
@@ -646,6 +760,7 @@ export function AnalysisProvider({
       briefMergeConflicts,
       traceabilityLinks,
       scopeChangeHistory,
+      removedRequirements,
       updatedAt: new Date().toISOString(),
     });
     setProjectIndex(loadProjectIndex());
@@ -666,6 +781,7 @@ export function AnalysisProvider({
     briefMergeConflicts,
     traceabilityLinks,
     scopeChangeHistory,
+    removedRequirements,
   ]);
 
   const refreshCloudProjects = useCallback(async () => {
@@ -779,6 +895,7 @@ export function AnalysisProvider({
         briefMergeConflicts: snap.briefMergeConflicts,
         traceabilityLinks: snap.traceabilityLinks,
         scopeChangeHistory: snap.scopeChangeHistory,
+        removedRequirements: snap.removedRequirements,
         updatedAt: new Date().toISOString(),
       };
 
@@ -790,21 +907,36 @@ export function AnalysisProvider({
       const isBrowserOffline =
         typeof navigator !== "undefined" && navigator.onLine === false;
       if (isBrowserOffline || connectionState === "error") {
+        const offlineMsg =
+          "You appear offline or disconnected from the backend API. Your edits are kept safely in this workspace—click Retry Cloud Save once reconnected.";
         savePendingCloudDraft(
           currentUser.id,
           projectId,
           expectedVersion,
           statePayload
         );
+        cloudSyncStatusRef.current = "offline";
+        cloudSyncErrorRef.current = offlineMsg;
+        lastCloudSaveErrorRef.current = offlineMsg;
         setCloudSyncStatus("offline");
-        setCloudSyncError(
-          "You appear offline or disconnected from the backend API. Your edits are kept safely in this workspace—click Retry Cloud Save once reconnected."
-        );
+        setCloudSyncError(offlineMsg);
         return false;
       }
 
+      const saveEpoch = activeSessionEpochRef.current;
       cloudSaveInFlightRef.current = true;
       cloudDirtyRef.current = false;
+      suppressSaveReplayRef.current = false;
+      lastSettledCloudRecordRef.current = null;
+      lastSaveFailureOutcomeRef.current = null;
+      inFlightSaveRef.current = {
+        projectId,
+        expectedVersion,
+        submittedPayload: statePayload,
+      };
+      cloudSyncStatusRef.current = "saving";
+      cloudSyncErrorRef.current = null;
+      lastCloudSaveErrorRef.current = null;
       setCloudSyncStatus("saving");
       setCloudSyncError(null);
 
@@ -814,7 +946,31 @@ export function AnalysisProvider({
         effectiveAnalysis.project_type ||
         "Untitled Project";
 
+      const toSummary = (record: CloudProjectRecord): CloudProjectSummary => ({
+        id: record.id,
+        owner_id: record.owner_id,
+        project_name: record.project_name,
+        project_type: record.project_type,
+        snippet: record.snippet,
+        schema_version: record.schema_version,
+        version: record.version,
+        state_hash: record.state_hash ?? null,
+        current_revision_id: record.current_revision_id ?? null,
+        readiness_score: record.readiness_score,
+        readiness_classification: record.readiness_classification,
+        unresolved_decisions: record.unresolved_decisions,
+        total_decisions: record.total_decisions,
+        is_example: record.is_example,
+        archived: Boolean(record.archived ?? record.state?.archived),
+        archived_at: record.archived_at ?? record.state?.archivedAt ?? null,
+        last_opened_at:
+          record.last_opened_at ?? record.state?.lastOpenedAt ?? null,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      });
+
       const runSave = async (): Promise<boolean> => {
+        let shouldReplayQueued = false;
         try {
           const record =
             expectedVersion === null
@@ -829,38 +985,57 @@ export function AnalysisProvider({
                   state: statePayload,
                 });
 
-          activeCloudVersionRef.current = record.version;
-          setActiveCloudVersion(record.version);
-          setCloudSyncStatus("saved");
-          setCloudSyncError(null);
-          setCloudConflictProject(null);
-          clearPendingCloudDraft(currentUser.id);
+          const isCurrentSession =
+            saveEpoch === activeSessionEpochRef.current &&
+            analysisRef.current?.analysis_id === record.id;
+          if (isCurrentSession) {
+            lastSettledCloudRecordRef.current = record;
+            lastSaveFailureOutcomeRef.current = null;
+            activeCloudVersionRef.current = record.version;
+            cloudSyncStatusRef.current = "saved";
+            cloudSyncErrorRef.current = null;
+            lastCloudSaveErrorRef.current = null;
+            setActiveCloudVersion(record.version);
+            setActiveCloudRevisionId(record.current_revision_id ?? null);
+            setCloudSyncStatus("saved");
+            setCloudSyncError(null);
+            setCloudConflictProject(null);
+            clearPendingCloudDraft(currentUser.id);
+            shouldReplayQueued =
+              !suppressSaveReplayRef.current &&
+              (cloudSaveQueuedRef.current || cloudDirtyRef.current);
+          }
           setCloudProjects((prev) => {
-            const summary: CloudProjectSummary = {
-              id: record.id,
-              owner_id: record.owner_id,
-              project_name: record.project_name,
-              project_type: record.project_type,
-              snippet: record.snippet,
-              schema_version: record.schema_version,
-              version: record.version,
-              readiness_score: record.readiness_score,
-              readiness_classification: record.readiness_classification,
-              unresolved_decisions: record.unresolved_decisions,
-              total_decisions: record.total_decisions,
-              is_example: record.is_example,
-              archived: Boolean(record.archived ?? record.state?.archived),
-              archived_at: record.archived_at ?? record.state?.archivedAt ?? null,
-              last_opened_at:
-                record.last_opened_at ?? record.state?.lastOpenedAt ?? null,
-              created_at: record.created_at,
-              updated_at: record.updated_at,
-            };
+            const summary = toSummary(record);
             const filtered = prev.filter((p) => p.id !== record.id);
             return [summary, ...filtered];
           });
           return true;
         } catch (err) {
+          const isDefiniteRejection =
+            err instanceof ApiError &&
+            [400, 401, 403, 404, 409, 422].includes(err.status);
+          const outcome: "rejected" | "ambiguous" = isDefiniteRejection
+            ? "rejected"
+            : "ambiguous";
+
+          if (err instanceof ApiError && err.serverProject) {
+            const srv = err.serverProject;
+            setCloudProjects((prev) => {
+              const summary = toSummary(srv);
+              const filtered = prev.filter((p) => p.id !== srv.id);
+              return [summary, ...filtered];
+            });
+          }
+
+          if (
+            saveEpoch !== activeSessionEpochRef.current ||
+            analysisRef.current?.analysis_id !== projectId
+          ) {
+            return false;
+          }
+
+          lastSaveFailureOutcomeRef.current = outcome;
           savePendingCloudDraft(
             currentUser.id,
             projectId,
@@ -868,32 +1043,48 @@ export function AnalysisProvider({
             statePayload
           );
           if (err instanceof ApiError && err.status === 409) {
+            const msg =
+              err.message ||
+              "This project was updated in another session. Review whether to load the server version or save your current edits.";
+            cloudSyncStatusRef.current = "conflict";
+            cloudSyncErrorRef.current = msg;
+            lastCloudSaveErrorRef.current = msg;
             setCloudSyncStatus("conflict");
             setCloudConflictProject(err.serverProject ?? null);
-            setCloudSyncError(
-              err.message ||
-                "This project was updated in another session. Review whether to load the server version or save your current edits."
-            );
+            setCloudSyncError(msg);
           } else if (err instanceof ApiError) {
+            const msg = `${err.message} Your local edits remain safely in this workspace—click Retry Save when connected.`;
+            cloudSyncStatusRef.current = "error";
+            cloudSyncErrorRef.current = msg;
+            lastCloudSaveErrorRef.current = msg;
             setCloudSyncStatus("error");
-            setCloudSyncError(
-              `${err.message} Your local edits remain safely in this workspace—click Retry Save when connected.`
-            );
+            setCloudSyncError(msg);
           } else {
+            const msg =
+              "Unable to save changes to your cloud project right now. Your edits remain safely in this workspace.";
+            cloudSyncStatusRef.current = "error";
+            cloudSyncErrorRef.current = msg;
+            lastCloudSaveErrorRef.current = msg;
             setCloudSyncStatus("error");
-            setCloudSyncError(
-              "Unable to save changes to your cloud project right now. Your edits remain safely in this workspace."
-            );
+            setCloudSyncError(msg);
           }
           return false;
         } finally {
           cloudSaveInFlightRef.current = false;
           cloudSavePromiseRef.current = null;
-          if (cloudSaveQueuedRef.current) {
+          inFlightSaveRef.current = null;
+          if (
+            saveEpoch === activeSessionEpochRef.current &&
+            shouldReplayQueued &&
+            !suppressSaveReplayRef.current
+          ) {
             cloudSaveQueuedRef.current = false;
             if (!cloudConflictProject) {
               void saveCurrentProjectToCloud();
             }
+          } else {
+            cloudSaveQueuedRef.current = false;
+            suppressSaveReplayRef.current = false;
           }
         }
       };
@@ -962,8 +1153,40 @@ export function AnalysisProvider({
     removedChecklistIds,
     traceabilityLinks,
     scopeChangeHistory,
+    removedRequirements,
     saveCurrentProjectToCloud,
   ]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (
+        !isCloudAuthEnabledRef.current ||
+        !currentUserRef.current ||
+        !analysisRef.current
+      ) {
+        return;
+      }
+      const status = cloudSyncStatusRef.current;
+      const hasPending =
+        cloudDirtyRef.current ||
+        cloudSaveQueuedRef.current ||
+        cloudSaveTimerRef.current !== null ||
+        cloudSaveInFlightRef.current ||
+        status === "pending" ||
+        status === "saving" ||
+        status === "error" ||
+        status === "offline" ||
+        status === "conflict";
+      if (!hasPending) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, []);
 
   const readinessAssessment = useMemo<ReadinessAssessment | null>(() => {
     if (!analysis) return null;
@@ -1591,6 +1814,7 @@ export function AnalysisProvider({
         briefMergeConflicts: snap.briefMergeConflicts,
         traceabilityLinks: snap.traceabilityLinks,
         scopeChangeHistory: snap.scopeChangeHistory,
+        removedRequirements: snap.removedRequirements,
         updatedAt: new Date().toISOString(),
       };
     }, []);
@@ -2091,6 +2315,12 @@ export function AnalysisProvider({
       if (strategy === "merge") {
         setEditableBrief((prev) => {
           if (!prev) return prev;
+          if (target.field === "project_overview") {
+            return {
+              ...prev,
+              project_overview: target.newlyConfirmedLines.join("\n"),
+            };
+          }
           if (target.field === "confirmed_requirements") {
             const existing = new Set(prev.confirmed_requirements);
             const mergedLines = [
@@ -2103,6 +2333,17 @@ export function AnalysisProvider({
             return {
               ...prev,
               outstanding_decisions: [...target.newlyConfirmedLines],
+            };
+          }
+          const currentArray = prev[target.field];
+          if (Array.isArray(currentArray)) {
+            const existing = new Set(currentArray);
+            return {
+              ...prev,
+              [target.field]: [
+                ...currentArray,
+                ...target.newlyConfirmedLines.filter((l) => !existing.has(l)),
+              ],
             };
           }
           return prev;
@@ -2177,9 +2418,17 @@ export function AnalysisProvider({
 
   const applyCloudRecord = useCallback(
     (record: CloudProjectRecord) => {
+      activeSessionEpochRef.current += 1;
+      projectLoadSeqRef.current += 1;
       hydrateFromPersistedState(record.state);
       activeCloudVersionRef.current = record.version;
+      cloudSyncStatusRef.current = "saved";
+      cloudSyncErrorRef.current = null;
+      lastCloudSaveErrorRef.current = null;
       setActiveCloudVersion(record.version);
+      setActiveCloudRevisionId(record.current_revision_id ?? null);
+      setProjectRevisions([]);
+      setRevisionsError(null);
       setCloudSyncStatus("saved");
       setCloudSyncError(null);
       setCloudConflictProject(null);
@@ -2193,12 +2442,19 @@ export function AnalysisProvider({
   const openCloudProject = useCallback(
     async (projectId: string): Promise<boolean> => {
       if (!isCloudAuthEnabled || !accessToken || !currentUser) return false;
+      const reqSeq = ++projectLoadSeqRef.current;
       setCloudProjectsError(null);
       try {
         const record = await getCloudProject(accessToken, projectId);
+        if (reqSeq !== projectLoadSeqRef.current) {
+          return false;
+        }
         applyCloudRecord(record);
         return true;
       } catch (err) {
+        if (reqSeq !== projectLoadSeqRef.current) {
+          return false;
+        }
         if (err instanceof ApiError) {
           setCloudProjectsError(err.message);
         } else {
@@ -2233,6 +2489,807 @@ export function AnalysisProvider({
     openCloudProject,
     refreshCloudProjects,
   ]);
+
+  const refreshProjectRevisions = useCallback(async (): Promise<
+    ProjectRevisionSummary[]
+  > => {
+    if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+      setProjectRevisions([]);
+      return [];
+    }
+    setRevisionsLoading(true);
+    setRevisionsError(null);
+    try {
+      const res = await listProjectRevisions(accessToken, analysis.analysis_id);
+      setProjectRevisions(res.revisions);
+      setActiveCloudRevisionId(res.current_revision_id);
+      return res.revisions;
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Unable to load revision history right now.";
+      setRevisionsError(msg);
+      return [];
+    } finally {
+      setRevisionsLoading(false);
+    }
+  }, [accessToken, analysis, currentUser, isCloudAuthEnabled]);
+
+  const createManualCheckpoint = useCallback(
+    async (label?: string): Promise<ProjectRevisionMutationResponse | null> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+        return null;
+      }
+      setRevisionsError(null);
+
+      if (cloudSavePromiseRef.current) {
+        try {
+          await cloudSavePromiseRef.current;
+        } catch {
+          // Handled via dirty / version check below
+        }
+      }
+      if (cloudDirtyRef.current || activeCloudVersionRef.current === null) {
+        const synced = await saveCurrentProjectToCloud();
+        if (!synced) {
+          setRevisionsError(
+            "Save your latest edits to cloud storage before creating a checkpoint."
+          );
+          return null;
+        }
+      }
+
+      const expectedVer = activeCloudVersionRef.current;
+      if (expectedVer === null) {
+        setRevisionsError("Cloud project version is unavailable.");
+        return null;
+      }
+
+      try {
+        const res = await createManualRevisionCheckpoint(
+          accessToken,
+          analysis.analysis_id,
+          { expected_version: expectedVer, label: label ?? "" }
+        );
+        activeCloudVersionRef.current = res.project.version;
+        setActiveCloudVersion(res.project.version);
+        setActiveCloudRevisionId(res.revision.id);
+        setCloudSyncStatus("saved");
+        setCloudSyncError(null);
+        setCloudConflictProject(null);
+        setProjectRevisions((prev) => {
+          const rest = prev.filter((item) => item.id !== res.revision.id);
+          return [res.revision, ...rest].sort(
+            (a, b) => b.revision_number - a.revision_number
+          );
+        });
+        await refreshCloudProjects();
+        return res;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          setCloudSyncStatus("conflict");
+          setCloudConflictProject(err.serverProject ?? null);
+        }
+        setRevisionsError(
+          err instanceof ApiError
+            ? err.message
+            : "Unable to save revision checkpoint."
+        );
+        return null;
+      }
+    },
+    [
+      accessToken,
+      analysis,
+      currentUser,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+      saveCurrentProjectToCloud,
+    ]
+  );
+
+  const openDraftRevision = useMemo(
+    () => projectRevisions.find((r) => r.status === "draft") ?? null,
+    [projectRevisions]
+  );
+
+  const hasUnsavedCloudChanges =
+    cloudSyncStatus === "pending" ||
+    cloudSyncStatus === "saving" ||
+    cloudSyncStatus === "error" ||
+    cloudSyncStatus === "offline" ||
+    cloudSyncStatus === "conflict";
+
+  const hasPendingLocalMutations = useCallback((): boolean => {
+    const status = cloudSyncStatusRef.current;
+    return (
+      cloudDirtyRef.current ||
+      cloudSaveQueuedRef.current ||
+      cloudSaveTimerRef.current !== null ||
+      status === "pending" ||
+      status === "error" ||
+      status === "offline" ||
+      status === "conflict"
+    );
+  }, []);
+
+  const hasUnsavedProjectChanges = useCallback((): boolean => {
+    if (!isCloudAuthEnabledRef.current || !currentUserRef.current || !analysisRef.current) {
+      return false;
+    }
+    const status = cloudSyncStatusRef.current;
+    return (
+      cloudDirtyRef.current ||
+      cloudSaveQueuedRef.current ||
+      cloudSaveTimerRef.current !== null ||
+      cloudSaveInFlightRef.current ||
+      status === "pending" ||
+      status === "saving" ||
+      status === "error" ||
+      status === "offline" ||
+      status === "conflict"
+    );
+  }, []);
+
+  const discardUnsavedProjectChanges = useCallback(async (): Promise<{
+    ok: boolean;
+    error: string | null;
+  }> => {
+    const activeAnalysis = analysisRef.current;
+    if (
+      !isCloudAuthEnabledRef.current ||
+      !accessToken ||
+      !currentUserRef.current ||
+      !activeAnalysis
+    ) {
+      if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+      cloudDirtyRef.current = false;
+      cloudSaveQueuedRef.current = false;
+      return { ok: true, error: null };
+    }
+
+    const targetProjectId = activeAnalysis.analysis_id;
+    const submittedSnapshot = inFlightSaveRef.current;
+
+    // 1. Cancel any unsent debounced/queued edits immediately BEFORE waiting
+    if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    cloudDirtyRef.current = false;
+    cloudSaveQueuedRef.current = false;
+    suppressSaveReplayRef.current = true;
+
+    // 2. If a PUT/POST is already in flight, NEVER abandon it blindly; wait for settlement
+    if (cloudSavePromiseRef.current) {
+      let settledOk = false;
+      try {
+        settledOk = await cloudSavePromiseRef.current;
+      } catch {
+        settledOk = false;
+      }
+
+      // If another session opened/reset concurrently while awaiting, refuse ambiguous transition
+      if (analysisRef.current?.analysis_id !== targetProjectId) {
+        suppressSaveReplayRef.current = false;
+        return {
+          ok: false,
+          error: "Workspace changed while waiting for the in-flight save to settle.",
+        };
+      }
+
+      if (settledOk) {
+        // Submitted version persisted! Synchronize to exact persisted server record
+        // so only newer unsent edits are discarded without reverting persisted state.
+        const settledRecord = lastSettledCloudRecordRef.current;
+        if (settledRecord && settledRecord.id === targetProjectId) {
+          applyCloudRecord(settledRecord);
+        } else {
+          cloudSyncStatusRef.current = "saved";
+          setCloudSyncStatus("saved");
+          clearPendingCloudDraft(currentUserRef.current.id);
+        }
+        suppressSaveReplayRef.current = false;
+        lastSaveFailureOutcomeRef.current = null;
+        return { ok: true, error: null };
+      }
+    }
+
+    suppressSaveReplayRef.current = false;
+
+    // 3. If outcome of this session's failed save is ambiguous (network drop, timeout, 5xx),
+    //    reconcile against authoritative backend state before allowing discard/switch.
+    if (lastSaveFailureOutcomeRef.current === "ambiguous") {
+      try {
+        const fresh = await getCloudProject(accessToken, targetProjectId);
+        if (analysisRef.current?.analysis_id !== targetProjectId) {
+          return {
+            ok: false,
+            error: "Workspace changed while reconciling project state.",
+          };
+        }
+        applyCloudRecord(fresh);
+        setCloudProjects((prev) => {
+          const summary: CloudProjectSummary = {
+            id: fresh.id,
+            owner_id: fresh.owner_id,
+            project_name: fresh.project_name,
+            project_type: fresh.project_type,
+            snippet: fresh.snippet,
+            schema_version: fresh.schema_version,
+            version: fresh.version,
+            state_hash: fresh.state_hash ?? null,
+            current_revision_id: fresh.current_revision_id ?? null,
+            readiness_score: fresh.readiness_score,
+            readiness_classification: fresh.readiness_classification,
+            unresolved_decisions: fresh.unresolved_decisions,
+            total_decisions: fresh.total_decisions,
+            is_example: fresh.is_example,
+            archived: Boolean(fresh.archived ?? fresh.state?.archived),
+            archived_at: fresh.archived_at ?? fresh.state?.archivedAt ?? null,
+            last_opened_at: fresh.last_opened_at ?? fresh.state?.lastOpenedAt ?? null,
+            created_at: fresh.created_at,
+            updated_at: fresh.updated_at,
+          };
+          return [summary, ...prev.filter((p) => p.id !== fresh.id)];
+        });
+        lastSaveFailureOutcomeRef.current = null;
+        return { ok: true, error: null };
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 404 &&
+          (submittedSnapshot?.expectedVersion === null ||
+            activeCloudVersionRef.current === null)
+        ) {
+          // Brand-new project POST never persisted on server; safe to clear unsaved local state.
+          lastSaveFailureOutcomeRef.current = null;
+          cloudSyncStatusRef.current = "idle";
+          cloudSyncErrorRef.current = null;
+          lastCloudSaveErrorRef.current = null;
+          setCloudSyncStatus("idle");
+          setCloudSyncError(null);
+          setCloudConflictProject(null);
+          if (currentUserRef.current) {
+            clearPendingCloudDraft(currentUserRef.current.id);
+          }
+          return { ok: true, error: null };
+        }
+        const msg =
+          "Could not verify whether your in-flight save reached cloud storage. Your unsaved edits remain preserved in this workspace—check your connection and retry before switching projects.";
+        cloudSyncErrorRef.current = msg;
+        setCloudSyncError(msg);
+        return { ok: false, error: msg };
+      }
+    }
+
+    // 4. Outcome was queued-only (never sent) or explicitly rejected pre-persistence (4xx/409).
+    activeSessionEpochRef.current += 1;
+    projectLoadSeqRef.current += 1;
+    lastSaveFailureOutcomeRef.current = null;
+    cloudSyncStatusRef.current = "idle";
+    cloudSyncErrorRef.current = null;
+    lastCloudSaveErrorRef.current = null;
+    setCloudSyncStatus("idle");
+    setCloudSyncError(null);
+    setCloudConflictProject(null);
+    if (currentUserRef.current) {
+      clearPendingCloudDraft(currentUserRef.current.id);
+    }
+    return { ok: true, error: null };
+  }, [accessToken, applyCloudRecord]);
+
+  useEffect(() => {
+    if (
+      !isCloudAuthEnabled ||
+      !accessToken ||
+      !currentUser ||
+      !analysis?.analysis_id ||
+      activeCloudVersion === null
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void listProjectRevisions(accessToken, analysis.analysis_id)
+      .then((res) => {
+        if (cancelled) return;
+        setProjectRevisions(res.revisions);
+        setActiveCloudRevisionId(res.current_revision_id);
+      })
+      .catch(() => {
+        // Silent background metadata hydration; explicit panel actions surface errors.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    accessToken,
+    activeCloudRevisionId,
+    activeCloudVersion,
+    analysis?.analysis_id,
+    currentUser,
+    isCloudAuthEnabled,
+  ]);
+
+  const discardUnsavedLocalChangesAndReload =
+    useCallback(async (): Promise<boolean> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+        return false;
+      }
+      if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+      cloudDirtyRef.current = false;
+      cloudSaveQueuedRef.current = false;
+      if (cloudSaveInFlightRef.current && cloudSavePromiseRef.current) {
+        try {
+          await cloudSavePromiseRef.current;
+        } catch {
+          // Reload fresh server state immediately below
+        }
+      }
+      try {
+        const fresh = await getCloudProject(accessToken, analysis.analysis_id);
+        applyCloudRecord(fresh);
+        try {
+          const revs = await listProjectRevisions(
+            accessToken,
+            analysis.analysis_id
+          );
+          setProjectRevisions(revs.revisions);
+        } catch {
+          // Optional refresh
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }, [accessToken, analysis, applyCloudRecord, currentUser, isCloudAuthEnabled]);
+
+  const restoreHistoricalRevision = useCallback(
+    async (
+      revisionId: string,
+      options?: {
+        replaceOpenDraft?: boolean;
+        label?: string;
+        discardUnsavedLocalChanges?: boolean;
+      }
+    ): Promise<{
+      ok: boolean;
+      result: ProjectRevisionMutationResponse | null;
+      error: string | null;
+      code: string | null;
+    }> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+        return {
+          ok: false,
+          result: null,
+          error: "Sign in to cloud storage to restore historical revisions.",
+          code: "UNAUTHENTICATED",
+        };
+      }
+      setRevisionsError(null);
+
+      if (cloudSaveInFlightRef.current && cloudSavePromiseRef.current) {
+        try {
+          await cloudSavePromiseRef.current;
+        } catch {
+          // Evaluated cleanly by dirty check below
+        }
+      }
+
+      if (hasPendingLocalMutations()) {
+        if (!options?.discardUnsavedLocalChanges) {
+          const msg =
+            "You have unsaved edits in your working brief. Save them to cloud storage or discard unsaved local edits before restoring an older revision.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "UNSAVED_LOCAL_CHANGES",
+          };
+        }
+        const reloaded = await discardUnsavedLocalChangesAndReload();
+        if (!reloaded) {
+          const msg =
+            "Unable to reload saved cloud project state before restoring revision.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "RELOAD_FAILED",
+          };
+        }
+      }
+
+      const expectedVer = activeCloudVersionRef.current;
+      if (expectedVer === null) {
+        return {
+          ok: false,
+          result: null,
+          error: "Save the project to cloud storage before restoring revisions.",
+          code: "NO_CLOUD_PROJECT",
+        };
+      }
+
+      try {
+        const res = await restoreProjectRevision(
+          accessToken,
+          analysis.analysis_id,
+          revisionId,
+          {
+            expected_project_version: expectedVer,
+            replace_open_draft: options?.replaceOpenDraft ?? false,
+            label: options?.label ?? "",
+          }
+        );
+        applyCloudRecord(res.project);
+        const revs = await listProjectRevisions(
+          accessToken,
+          analysis.analysis_id
+        );
+        setProjectRevisions(revs.revisions);
+        await refreshCloudProjects();
+        setRevisionSyncTick((t) => t + 1);
+        return { ok: true, result: res, error: null, code: null };
+      } catch (err) {
+        if (err instanceof ApiError) {
+          if (err.status === 409 && err.code === "VERSION_CONFLICT") {
+            setCloudSyncStatus("conflict");
+            setCloudConflictProject(err.serverProject ?? null);
+          }
+          setRevisionsError(err.message);
+          return {
+            ok: false,
+            result: null,
+            error: err.message,
+            code: err.code,
+          };
+        }
+        const msg = "Unable to restore the selected historical revision.";
+        setRevisionsError(msg);
+        return { ok: false, result: null, error: msg, code: "RESTORE_FAILED" };
+      }
+    },
+    [
+      accessToken,
+      analysis,
+      applyCloudRecord,
+      currentUser,
+      discardUnsavedLocalChangesAndReload,
+      hasPendingLocalMutations,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+    ]
+  );
+
+  const flushCloudSaveForRevisionAction = useCallback(async (): Promise<{
+    ok: boolean;
+    version: number | null;
+    error: string | null;
+  }> => {
+    if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+      return {
+        ok: false,
+        version: null,
+        error: "Sign in to cloud storage to generate or approve brief revisions.",
+      };
+    }
+    if (cloudSaveTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      while (cloudSavePromiseRef.current) {
+        try {
+          const inFlightOk = await cloudSavePromiseRef.current;
+          if (
+            !inFlightOk &&
+            !cloudSaveInFlightRef.current &&
+            !cloudSaveQueuedRef.current &&
+            !cloudDirtyRef.current
+          ) {
+            return {
+              ok: false,
+              version: activeCloudVersionRef.current,
+              error:
+                lastCloudSaveErrorRef.current ||
+                cloudSyncErrorRef.current ||
+                "Save your latest edits to cloud storage before continuing.",
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            version: activeCloudVersionRef.current,
+            error:
+              lastCloudSaveErrorRef.current ||
+              cloudSyncErrorRef.current ||
+              "Save your latest edits to cloud storage before continuing.",
+          };
+        }
+      }
+
+      const needsSave =
+        cloudDirtyRef.current ||
+        cloudSaveQueuedRef.current ||
+        activeCloudVersionRef.current === null ||
+        hasPendingLocalMutations();
+
+      if (!needsSave && cloudSyncStatusRef.current === "saved") {
+        return {
+          ok: true,
+          version: activeCloudVersionRef.current,
+          error: null,
+        };
+      }
+
+      cloudSaveQueuedRef.current = false;
+      const saved = await saveCurrentProjectToCloud();
+      if (
+        !saved &&
+        !cloudSaveInFlightRef.current &&
+        !cloudSavePromiseRef.current &&
+        !cloudSaveQueuedRef.current
+      ) {
+        return {
+          ok: false,
+          version: activeCloudVersionRef.current,
+          error:
+            lastCloudSaveErrorRef.current ||
+            cloudSyncErrorRef.current ||
+            "Save your latest edits to cloud storage before continuing.",
+        };
+      }
+    }
+
+    if (
+      !cloudDirtyRef.current &&
+      !cloudSaveQueuedRef.current &&
+      !cloudSaveInFlightRef.current &&
+      cloudSyncStatusRef.current === "saved" &&
+      activeCloudVersionRef.current !== null
+    ) {
+      return {
+        ok: true,
+        version: activeCloudVersionRef.current,
+        error: null,
+      };
+    }
+
+    return {
+      ok: false,
+      version: activeCloudVersionRef.current,
+      error:
+        lastCloudSaveErrorRef.current ||
+        cloudSyncErrorRef.current ||
+        "Unable to confirm cloud save right now. Your edits remain open in this workspace.",
+    };
+  }, [
+    accessToken,
+    analysis,
+    currentUser,
+    hasPendingLocalMutations,
+    isCloudAuthEnabled,
+    saveCurrentProjectToCloud,
+  ]);
+
+  const approveDraftRevision = useCallback(
+    async (
+      revisionId: string,
+      options?: { discardUnsavedLocalChanges?: boolean }
+    ): Promise<{
+      ok: boolean;
+      result: ProjectRevisionMutationResponse | null;
+      error: string | null;
+      code: string | null;
+      reconciledAfterNetworkError?: boolean;
+    }> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+        return {
+          ok: false,
+          result: null,
+          error: "Sign in to cloud storage to approve draft revisions.",
+          code: "UNAUTHENTICATED",
+        };
+      }
+      setRevisionsError(null);
+
+      if (cloudSaveInFlightRef.current && cloudSavePromiseRef.current) {
+        try {
+          await cloudSavePromiseRef.current;
+        } catch {
+          // Dirty/error state evaluated safely below
+        }
+      }
+
+      if (hasPendingLocalMutations()) {
+        if (!options?.discardUnsavedLocalChanges) {
+          const msg =
+            "You have unsaved edits in your working brief. Save them to cloud storage first (which may require regenerating stale drafts) or discard unsaved local edits before approving.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "UNSAVED_LOCAL_CHANGES",
+          };
+        }
+        const reloaded = await discardUnsavedLocalChangesAndReload();
+        if (!reloaded) {
+          const msg =
+            "Unable to reload saved cloud project state before approving draft.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "RELOAD_FAILED",
+          };
+        }
+      }
+
+      const expectedVer = activeCloudVersionRef.current;
+      if (expectedVer === null) {
+        return {
+          ok: false,
+          result: null,
+          error: "Cloud project version is unavailable.",
+          code: "NO_CLOUD_PROJECT",
+        };
+      }
+      try {
+        const res = await approveProjectRevision(
+          accessToken,
+          analysis.analysis_id,
+          revisionId,
+          { expected_project_version: expectedVer }
+        );
+        applyCloudRecord(res.project);
+        const revs = await listProjectRevisions(accessToken, analysis.analysis_id);
+        setProjectRevisions(revs.revisions);
+        await refreshCloudProjects();
+        setRevisionSyncTick((t) => t + 1);
+        return { ok: true, result: res, error: null, code: null };
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          if (err.code === "VERSION_CONFLICT") {
+            setCloudSyncStatus("conflict");
+            setCloudConflictProject(err.serverProject ?? null);
+          } else if (err.serverProject) {
+            activeCloudVersionRef.current = err.serverProject.version;
+            setActiveCloudVersion(err.serverProject.version);
+            setActiveCloudRevisionId(err.serverProject.current_revision_id ?? null);
+          }
+          try {
+            const latestRevs = await listProjectRevisions(
+              accessToken,
+              analysis.analysis_id
+            );
+            setProjectRevisions(latestRevs.revisions);
+          } catch {
+            // Keep primary conflict error
+          }
+          setRevisionsError(err.message);
+          return { ok: false, result: null, error: err.message, code: err.code };
+        }
+
+        if (err instanceof ApiError && err.status < 500) {
+          setRevisionsError(err.message);
+          return { ok: false, result: null, error: err.message, code: err.code };
+        }
+
+        // Network drop or 5xx: reconcile authoritative DB state before allowing any retry
+        try {
+          const [freshProject, freshRevs] = await Promise.all([
+            getCloudProject(accessToken, analysis.analysis_id),
+            listProjectRevisions(accessToken, analysis.analysis_id),
+          ]);
+          setProjectRevisions(freshRevs.revisions);
+          const matchedRev =
+            freshRevs.revisions.find((r) => r.id === revisionId) ?? null;
+          if (
+            matchedRev &&
+            matchedRev.status === "approved" &&
+            freshProject.current_revision_id === revisionId
+          ) {
+            applyCloudRecord(freshProject);
+            setProjectRevisions(freshRevs.revisions);
+            await refreshCloudProjects();
+            setRevisionSyncTick((t) => t + 1);
+            return {
+              ok: true,
+              result: { project: freshProject, revision: matchedRev },
+              error: null,
+              code: null,
+              reconciledAfterNetworkError: true,
+            };
+          }
+          activeCloudVersionRef.current = freshProject.version;
+          setActiveCloudVersion(freshProject.version);
+          setActiveCloudRevisionId(freshProject.current_revision_id ?? null);
+          const msg =
+            "Approval response was interrupted, and the database kept the draft unapproved. No duplicate changes were made — verify status and retry.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "APPROVE_RECONCILED_NOT_APPLIED",
+          };
+        } catch {
+          const msg =
+            err instanceof ApiError
+              ? err.message
+              : "Network error while approving draft revision. Your draft remains intact — refresh status before retrying.";
+          setRevisionsError(msg);
+          return {
+            ok: false,
+            result: null,
+            error: msg,
+            code: "APPROVE_NETWORK_UNCERTAIN",
+          };
+        }
+      }
+    },
+    [
+      accessToken,
+      analysis,
+      applyCloudRecord,
+      currentUser,
+      discardUnsavedLocalChangesAndReload,
+      hasPendingLocalMutations,
+      isCloudAuthEnabled,
+      refreshCloudProjects,
+    ]
+  );
+
+  const discardDraftRevision = useCallback(
+    async (
+      revisionId: string
+    ): Promise<{
+      ok: boolean;
+      revision: ProjectRevisionSummary | null;
+      error: string | null;
+    }> => {
+      if (!isCloudAuthEnabled || !accessToken || !currentUser || !analysis) {
+        return {
+          ok: false,
+          revision: null,
+          error: "Sign in to cloud storage to discard draft revisions.",
+        };
+      }
+      setRevisionsError(null);
+      try {
+        const res = await discardProjectRevision(
+          accessToken,
+          analysis.analysis_id,
+          revisionId
+        );
+        setProjectRevisions((prev) =>
+          prev.map((item) => (item.id === res.revision.id ? res.revision : item))
+        );
+        setRevisionSyncTick((t) => t + 1);
+        return { ok: true, revision: res.revision, error: null };
+      } catch (err) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : "Unable to discard draft revision right now.";
+        setRevisionsError(msg);
+        return { ok: false, revision: null, error: msg };
+      }
+    },
+    [accessToken, analysis, currentUser, isCloudAuthEnabled]
+  );
 
   const deleteCloudProjectById = useCallback(
     async (projectId: string): Promise<boolean> => {
@@ -2535,6 +3592,22 @@ export function AnalysisProvider({
       cloudProjectsLoading,
       cloudProjectsError,
       activeCloudVersion,
+      activeCloudRevisionId,
+      projectRevisions,
+      openDraftRevision,
+      hasUnsavedCloudChanges,
+      hasUnsavedProjectChanges,
+      discardUnsavedProjectChanges,
+      revisionSyncTick,
+      revisionsLoading,
+      revisionsError,
+      refreshProjectRevisions,
+      createManualCheckpoint,
+      restoreHistoricalRevision,
+      approveDraftRevision,
+      discardDraftRevision,
+      discardUnsavedLocalChangesAndReload,
+      flushCloudSaveForRevisionAction,
       cloudSyncStatus,
       cloudSyncError,
       cloudConflictProject,
@@ -2633,6 +3706,22 @@ export function AnalysisProvider({
       cloudProjectsLoading,
       cloudProjectsError,
       activeCloudVersion,
+      activeCloudRevisionId,
+      projectRevisions,
+      openDraftRevision,
+      hasUnsavedCloudChanges,
+      hasUnsavedProjectChanges,
+      discardUnsavedProjectChanges,
+      revisionSyncTick,
+      revisionsLoading,
+      revisionsError,
+      refreshProjectRevisions,
+      createManualCheckpoint,
+      restoreHistoricalRevision,
+      approveDraftRevision,
+      discardDraftRevision,
+      discardUnsavedLocalChangesAndReload,
+      flushCloudSaveForRevisionAction,
       cloudSyncStatus,
       cloudSyncError,
       cloudConflictProject,
