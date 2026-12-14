@@ -134,10 +134,192 @@ EXPECTED_RLS_TABLES: Tuple[str, ...] = (
     "project_revision_feedback_links",
 )
 
-# Strictly read-only SQL bundle checking catalog invariants AND live row integrity.
+# Strictly read-only SQL bundle compatible ONLY with the 001-006 schema (ZERO 007-013 objects).
+# Inspects catalog baselines and Migration 007 initial backfill + coherence preconditions.
+PRE_MIGRATION_READONLY_AUDIT_SQL = """
+-- BriefReady Pre-Migration Read-Only Audit for Schema 001-006 (ZERO WRITES)
+-- Safe to run BEFORE Migration 007 inside: BEGIN TRANSACTION READ ONLY; ... COMMIT;
+-- References ONLY pg_catalog, auth.users, and 001-006 public objects.
+select
+  -- 1. Built-in sha256(bytea) required by Migration 007
+  exists (
+    select 1
+    from pg_catalog.pg_proc p
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'pg_catalog'
+      and p.proname = 'sha256'
+  ) as sha256_builtin_available,
+  -- 2. Baseline 001-006 RLS + FORCE RLS tables (must be 4)
+  (
+    select count(*)
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relkind = 'r'
+      and c.relname in (
+        'profiles',
+        'projects',
+        'client_review_links',
+        'client_review_responses'
+      )
+      and c.relrowsecurity
+      and c.relforcerowsecurity
+  ) as baseline_rls_forced_table_count,
+  -- 3. Baseline 001-006 functions present and unambiguous (expected 4 present, 0 overloads)
+  (
+    select count(distinct p.proname)
+    from pg_catalog.pg_proc p
+    where p.pronamespace = 'public'::pg_catalog.regnamespace
+      and p.proname in (
+        'set_updated_at',
+        'handle_new_user',
+        'get_public_client_review',
+        'submit_public_client_review'
+      )
+  ) as baseline_function_count,
+  (
+    select count(*)
+    from (
+      select p.proname
+      from pg_catalog.pg_proc p
+      where p.pronamespace = 'public'::pg_catalog.regnamespace
+        and p.proname in (
+          'set_updated_at',
+          'handle_new_user',
+          'get_public_client_review',
+          'submit_public_client_review'
+        )
+      group by p.proname
+      having count(*) <> 1
+    ) bad_pre_overloads
+  ) as bad_pre_migration_overload_count,
+  -- 4. Projects violating primary field/owner/score/JSONB preconditions for Migration 007 backfill
+  (
+    select count(*)
+    from public.projects p
+    where p.id is null
+       or pg_catalog.char_length(p.id) < 1
+       or pg_catalog.char_length(p.id) > 128
+       or p.owner_id is null
+       or not exists (
+         select 1
+         from auth.users u
+         where u.id = p.owner_id
+       )
+       or p.project_name is null
+       or pg_catalog.char_length(p.project_name) < 1
+       or pg_catalog.char_length(p.project_name) > 200
+       or p.version is null
+       or p.version < 1
+       or p.schema_version is null
+       or p.schema_version < 1
+       or p.readiness_score is null
+       or p.readiness_score < 0
+       or p.readiness_score > 100
+       or p.unresolved_decisions is null
+       or p.unresolved_decisions < 0
+       or p.total_decisions is null
+       or p.total_decisions < 0
+       or p.state is null
+       or pg_catalog.jsonb_typeof(p.state) <> 'object'
+       or p.created_at is null
+  ) as invalid_project_backfill_fields,
+  -- 5. Projects exceeding Migration 007 200-char limits on project_type or snippet
+  (
+    select count(*)
+    from public.projects p
+    where pg_catalog.char_length(coalesce(p.project_type, '')) > 200
+       or pg_catalog.char_length(coalesce(p.snippet, '')) > 200
+  ) as projects_exceeding_007_text_limits,
+  -- 6. Projects whose metadata conflicts with Migration 007 assert_project_metadata_coherent()
+  (
+    select count(*)
+    from public.projects p
+    where (coalesce(p.unresolved_decisions, 0) > 0 and coalesce(p.readiness_score, 0) >= 85)
+       or (
+         pg_catalog.jsonb_typeof(p.state) = 'object'
+         and pg_catalog.left(pg_catalog.btrim(coalesce(p.state->'analysis'->>'project_type', '')), 200) <> ''
+         and pg_catalog.btrim(coalesce(p.project_type, '')) <> ''
+         and pg_catalog.btrim(coalesce(p.project_type, '')) <>
+             pg_catalog.left(pg_catalog.btrim(coalesce(p.state->'analysis'->>'project_type', '')), 200)
+       )
+       or (
+         pg_catalog.jsonb_typeof(p.state) = 'object'
+         and pg_catalog.jsonb_typeof(p.state->'decisionLedger') = 'array'
+         and (
+           coalesce(p.total_decisions, -1) <> pg_catalog.jsonb_array_length(p.state->'decisionLedger')
+           or coalesce(p.unresolved_decisions, -1) <> (
+             select count(*)
+             from pg_catalog.jsonb_array_elements(p.state->'decisionLedger') e
+             where coalesce(e->>'status', 'Unresolved') not in ('Confirmed', 'Rejected')
+           )
+         )
+       )
+  ) as projects_failing_007_coherence_guard,
+  -- 7. Informational: rows whose readiness_classification or total_decisions < unresolved_decisions 007 backfill will normalize
+  (
+    select count(*)
+    from public.projects p
+    where coalesce(p.total_decisions, 0) < coalesce(p.unresolved_decisions, 0)
+       or p.readiness_classification is distinct from (
+         case
+           when coalesce(p.readiness_score, 0) >= 85 then 'Ready for Agreement'
+           when coalesce(p.readiness_score, 0) >= 70 then 'Ready for Estimation'
+           when coalesce(p.readiness_score, 0) >= 40 then 'Needs Clarification'
+           else 'Not Ready'
+         end
+       )
+  ) as projects_needing_007_backfill_normalization,
+  -- 8. Pre-check canonical JSONB -> UTF-8 -> SHA-256 hash generation across live projects
+  (
+    select count(*)
+    from public.projects p
+    where p.schema_version is null
+       or p.state is null
+       or pg_catalog.jsonb_typeof(p.state) <> 'object'
+       or pg_catalog.encode(
+         pg_catalog.sha256(
+           pg_catalog.convert_to(
+             pg_catalog.jsonb_build_object(
+               'hash_format_version', 1,
+               'schema_version', p.schema_version,
+               'state', p.state
+             )::text,
+             'UTF8'
+           )
+         ),
+         'hex'
+       ) !~ '^[0-9a-f]{64}$'
+  ) as invalid_pre_migration_hash_candidates,
+  -- 9. Review link / response owner and snapshot consistency before feedback/lineage migrations
+  (
+    select count(*)
+    from public.client_review_links crl
+    where not exists (
+      select 1
+      from public.projects p
+      where p.id = crl.project_id
+        and p.owner_id = crl.owner_id
+    )
+  ) as orphaned_client_review_links,
+  (
+    select count(*)
+    from public.client_review_responses crr
+    where not exists (
+      select 1
+      from public.client_review_links crl
+      where crl.id = crr.review_link_id
+        and crl.project_id = crr.project_id
+        and crl.snapshot_hash = crr.snapshot_hash
+    )
+  ) as mismatched_client_review_responses;
+""".strip()
+
+# Strictly read-only SQL bundle checking post-migration (007-013) catalog invariants AND live row integrity.
+# Requires migrations 007 through 013 to be applied; do NOT run against a 001-006 database.
 HOSTED_READONLY_AUDIT_SQL = """
--- BriefReady Read-Only Pre-Deploy / Post-Deploy Invariant Audit (ZERO WRITES)
--- Safe to run inside: BEGIN TRANSACTION READ ONLY; ... COMMIT;
+-- BriefReady Post-Migration (007-013) Read-Only Invariant Audit (ZERO WRITES)
+-- Requires migrations 007-013 applied. Safe inside: BEGIN TRANSACTION READ ONLY; ... COMMIT;
 select
   -- 1. Capability probe check (012)
   coalesce((public.get_briefready_schema_capabilities()->>'all_capabilities_ready')::boolean, false)
@@ -254,6 +436,17 @@ select
        )
   ) as invalid_revision_hashes;
 """.strip()
+
+POST_MIGRATION_READONLY_AUDIT_SQL = HOSTED_READONLY_AUDIT_SQL
+
+
+def get_readonly_audit_sql(stage: str = "pre-migration") -> str:
+    """Return the strictly read-only audit SQL for 'pre-migration' (001-006) or 'post-migration' (007-013)."""
+    if stage == "pre-migration":
+        return PRE_MIGRATION_READONLY_AUDIT_SQL
+    if stage == "post-migration":
+        return HOSTED_READONLY_AUDIT_SQL
+    raise ValueError(f"Unsupported audit SQL stage: {stage}")
 
 
 @dataclass
@@ -443,8 +636,14 @@ def run_supabase_rpc_preflight(settings: Settings) -> PreflightResult:
     passed = bool(caps.get("probe_available")) and bool(caps.get("all_capabilities_ready"))
     errors: List[str] = []
     if not passed:
+        code = str(caps.get("diagnostic_code") or "")
+        hint = (
+            " (supabase-rpc requires Migration 012 get_briefready_schema_capabilities(); use --print-pre-migration-audit-sql before applying 007-012)"
+            if not caps.get("probe_available")
+            else ""
+        )
         errors.append(
-            f"Hosted capability check incomplete: diagnostic_code={caps.get('diagnostic_code')}"
+            f"Hosted capability check incomplete: diagnostic_code={code}{hint}"
         )
     return PreflightResult(
         mode="supabase-rpc",
@@ -453,7 +652,7 @@ def run_supabase_rpc_preflight(settings: Settings) -> PreflightResult:
         checks={str(k): bool(v) for k, v in stages.items()},
         errors=errors,
         warnings=[
-            "Read-only RPC check inspects system catalogs via get_briefready_schema_capabilities(); run HOSTED_READONLY_AUDIT_SQL inside a READ ONLY psql session to verify row-level hashes and provenance."
+            "Read-only RPC check requires Migration 012 (get_briefready_schema_capabilities()); run --print-pre-migration-audit-sql on 001-006 before Migration 007, and --print-post-migration-audit-sql after Migrations 007-013 inside a READ ONLY session."
         ],
         details={
             "probe_available": caps.get("probe_available"),

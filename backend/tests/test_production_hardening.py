@@ -22,7 +22,12 @@ from app.schemas.projects import PersistedProjectStatePayload, ProjectCreateOrUp
 from app.services.auth import AuthenticatedUser, SupabaseJWTVerifier
 from app.services.deployment_preflight import (
     EXPECTED_MIGRATIONS,
+    HOSTED_READONLY_AUDIT_SQL,
+    POST_MIGRATION_READONLY_AUDIT_SQL,
+    PRE_MIGRATION_READONLY_AUDIT_SQL,
+    get_readonly_audit_sql,
     run_offline_repo_preflight,
+    run_supabase_rpc_preflight,
 )
 from app.services.project_store import (
     FeatureMigrationPendingError,
@@ -476,3 +481,119 @@ def test_offline_deployment_preflight_passes_repo_and_flags_missing_or_overload_
     res_bad = run_offline_repo_preflight(copied)
     assert res_bad.passed is False
     assert res_bad.checks["obsolete_overloads_explicitly_dropped"] is False
+
+
+def test_pre_migration_audit_sql_uses_only_001_to_006_objects_and_covers_007_invariants() -> None:
+    sql = PRE_MIGRATION_READONLY_AUDIT_SQL
+    lowered = sql.lower()
+
+    # Must be strictly read-only SELECT with zero DML/DDL statements
+    assert "select" in lowered
+    for write_kw in ("insert ", "update ", "delete ", "drop ", "alter ", "create ", "grant ", "revoke ", "truncate "):
+        assert write_kw not in lowered
+
+    # Must NEVER reference any 007-013 table, column, or RPC name
+    forbidden_007_to_013_symbols = (
+        "project_revisions",
+        "current_revision_id",
+        "state_hash",
+        "compute_project_state_hash",
+        "feedback_analysis_batches",
+        "feedback_analysis_batch_responses",
+        "feedback_proposals",
+        "project_revision_feedback_links",
+        "get_briefready_schema_capabilities",
+        "create_cloud_project_with_initial_revision",
+        "create_manual_revision_checkpoint",
+        "approve_project_revision",
+        "discard_project_revision",
+        "restore_project_revision",
+        "create_project_revision_draft",
+        "create_feedback_analysis_batch",
+        "triage_feedback_proposal",
+        "create_feedback_revision_draft",
+        "base_snapshot_state",
+        "base_snapshot_schema_version",
+        "base_project_metadata",
+        "base_state_hash",
+        "review_metadata",
+        "owner_edited_title",
+        "owner_edited_description",
+    )
+    for symbol in forbidden_007_to_013_symbols:
+        assert symbol not in lowered, f"Pre-migration SQL unexpectedly references 007-013 symbol: {symbol}"
+
+    # Must reference existing 001-006 schema objects and Migration 007 backfill/coherence checks
+    for expected_pre_obj in (
+        "pg_catalog.sha256",
+        "public.projects",
+        "auth.users",
+        "public.client_review_links",
+        "public.client_review_responses",
+        "'profiles'",
+        "'projects'",
+        "'client_review_links'",
+        "'client_review_responses'",
+        "'set_updated_at'",
+        "'handle_new_user'",
+        "'get_public_client_review'",
+        "'submit_public_client_review'",
+        "sha256_builtin_available",
+        "baseline_rls_forced_table_count",
+        "baseline_function_count",
+        "bad_pre_migration_overload_count",
+        "invalid_project_backfill_fields",
+        "projects_exceeding_007_text_limits",
+        "projects_failing_007_coherence_guard",
+        "projects_needing_007_backfill_normalization",
+        "invalid_pre_migration_hash_candidates",
+        "orphaned_client_review_links",
+        "mismatched_client_review_responses",
+    ):
+        assert expected_pre_obj in sql
+
+    assert get_readonly_audit_sql("pre-migration") == PRE_MIGRATION_READONLY_AUDIT_SQL
+    assert get_readonly_audit_sql("post-migration") == HOSTED_READONLY_AUDIT_SQL
+    assert POST_MIGRATION_READONLY_AUDIT_SQL == HOSTED_READONLY_AUDIT_SQL
+    assert "007-013" in POST_MIGRATION_READONLY_AUDIT_SQL
+    with pytest.raises(ValueError):
+        get_readonly_audit_sql("unknown")
+
+
+def test_preflight_cli_and_rpc_error_distinguish_pre_and_post_migration_stages(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.deployment_preflight as preflight_cli
+
+    assert preflight_cli.main(["--print-pre-migration-audit-sql"]) == 0
+    pre_out = capsys.readouterr().out.strip()
+    assert pre_out == PRE_MIGRATION_READONLY_AUDIT_SQL
+    assert "project_revisions" not in pre_out
+
+    assert preflight_cli.main(["--print-post-migration-audit-sql"]) == 0
+    post_out = capsys.readouterr().out.strip()
+    assert post_out == POST_MIGRATION_READONLY_AUDIT_SQL
+    assert "get_briefready_schema_capabilities" in post_out
+
+    assert preflight_cli.main(["--print-audit-sql"]) == 0
+    alias_out = capsys.readouterr().out.strip()
+    assert alias_out == POST_MIGRATION_READONLY_AUDIT_SQL
+
+    monkeypatch.setattr(
+        SupabaseProjectStore,
+        "get_schema_capabilities",
+        lambda self, force_refresh=False: {
+            "probe_available": False,
+            "all_capabilities_ready": False,
+            "diagnostic_code": "MIGRATION_012_CAPABILITY_PROBE_MISSING",
+            "stages": {},
+        },
+    )
+    res = run_supabase_rpc_preflight(_prod_ready_settings())
+    assert res.passed is False
+    assert any("Migration 012" in err and "--print-pre-migration-audit-sql" in err for err in res.errors)
+
+    docs_text = (Path(__file__).resolve().parents[2] / "docs" / "deployment.md").read_text(encoding="utf-8")
+    assert "--print-pre-migration-audit-sql" in docs_text
+    assert "--print-post-migration-audit-sql" in docs_text

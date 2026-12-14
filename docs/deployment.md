@@ -162,10 +162,12 @@ Because the previous `main` backend sends `"schema_version"` in autosave `PATCH 
   ```bash
   cd backend && python scripts/deployment_preflight.py --mode offline-repo
   ```
-- Inspect live Supabase invariants inside a **read-only** transaction in Supabase SQL Editor:
+- Inspect live `001`–`006` Production catalog baselines and Migration `007` backfill/coherence preconditions inside a **read-only** transaction in Supabase SQL Editor:
   ```bash
-  cd backend && python scripts/deployment_preflight.py --print-audit-sql
+  cd backend && python scripts/deployment_preflight.py --print-pre-migration-audit-sql
   ```
+  Verify `sha256_builtin_available = true`, `baseline_rls_forced_table_count = 4`, `baseline_function_count = 4`, `bad_pre_migration_overload_count = 0`, and zero invalid/conflicting project or review rows (`invalid_project_backfill_fields = 0`, `projects_exceeding_007_text_limits = 0`, `projects_failing_007_coherence_guard = 0`, `invalid_pre_migration_hash_candidates = 0`, `orphaned_client_review_links = 0`, `mismatched_client_review_responses = 0`).
+  *(Note: `--print-post-migration-audit-sql`, `--print-audit-sql`, and `--mode supabase-rpc` require migrations `007`–`013` and must **not** be run before migrating.)*
 - Take a Supabase database backup/snapshot before running any migration.
 
 ### 2. Controlled Maintenance-Window Rollout Sequence
@@ -184,8 +186,9 @@ Because the previous `main` backend sends `"schema_version"` in autosave `PATCH 
    - [`supabase/migrations/011_phase4_draft_baseline_and_review_metadata.sql`](../supabase/migrations/011_phase4_draft_baseline_and_review_metadata.sql)
    - [`supabase/migrations/012_schema_capability_probe.sql`](../supabase/migrations/012_schema_capability_probe.sql)
    - [`supabase/migrations/013_preserve_edited_proposal_on_accept.sql`](../supabase/migrations/013_preserve_edited_proposal_on_accept.sql) *(preserves saved owner edits on accept/reject transitions in `triage_feedback_proposal`)*
-6. **Reload PostgREST and run the live read-only invariant audit:**
-   - Execute `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor and run the `--print-audit-sql` query inside `BEGIN TRANSACTION READ ONLY; ... COMMIT;` verifying `all_capabilities_ready = true`, `bad_overload_count = 0`, `invalid_project_revision_pointers = 0`, `duplicate_open_draft_projects = 0`, `broken_feedback_proposal_provenance = 0`, and zero invalid hashes.
+6. **Reload PostgREST and run the live post-migration read-only invariant audit:**
+   - Execute `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor and run the post-migration audit (`python scripts/deployment_preflight.py --print-post-migration-audit-sql`, or `--print-audit-sql`) inside `BEGIN TRANSACTION READ ONLY; ... COMMIT;` verifying `all_capabilities_ready = true`, `rls_forced_table_count = 9`, `bad_overload_count = 0`, `invalid_project_revision_pointers = 0`, `duplicate_open_draft_projects = 0`, `broken_feedback_proposal_provenance = 0`, and zero invalid hashes.
+   - Optionally run `python scripts/deployment_preflight.py --mode supabase-rpc` (now valid because Migration `012` is applied).
 7. **Verify backend readiness and required schema capabilities (maintenance still on):**
    - Verify `GET /health` returns HTTP `200`.
    - Verify `GET /ready` reports `"maintenance_mode": true`, `"database_schema_ready": true`, `"migration_012_ready": true`, `"redis_reachable": true`, and all required capability flags ready.
