@@ -320,12 +320,11 @@ function buildProvenanceResolver(
   for (const p of proposals) {
     const resp = respById.get(p.source_response_id);
     const link = linkById.get(p.source_review_link_id);
-    const effectiveTitle =
-      p.owner_status === "edited" && p.owner_edited_title
-        ? p.owner_edited_title
-        : p.proposed_title;
+    const effectiveTitle = p.owner_edited_title
+      ? p.owner_edited_title
+      : p.proposed_title;
     const effectiveDescription =
-      p.owner_status === "edited" && p.owner_edited_description !== null
+      p.owner_edited_description !== null
         ? p.owner_edited_description
         : p.proposed_description;
 
@@ -772,6 +771,9 @@ export function computeRevisionDiff(input: {
       normStr(bDec.title) !== normStr(dDec.title) ||
       bDec.status !== dDec.status ||
       normStr(bDec.clientResponse) !== normStr(dDec.clientResponse) ||
+      normStr(bDec.decisionSummary) !== normStr(dDec.decisionSummary) ||
+      normStr(bDec.whyItMatters) !== normStr(dDec.whyItMatters) ||
+      normStr(bDec.clarificationQuestion) !== normStr(dDec.clarificationQuestion) ||
       normalizedSetSignature(bDec.linkedRequirementIds) !==
         normalizedSetSignature(dDec.linkedRequirementIds);
     if (decChanged) {

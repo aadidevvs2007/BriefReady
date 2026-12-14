@@ -52,6 +52,10 @@ const MIGRATION_012_PATH = path.resolve(
   __dirname,
   "../../supabase/migrations/012_schema_capability_probe.sql"
 );
+const MIGRATION_013_PATH = path.resolve(
+  __dirname,
+  "../../supabase/migrations/013_preserve_edited_proposal_on_accept.sql"
+);
 
 const USER_A_ID = "11111111-1111-4111-8111-111111111111";
 const USER_B_ID = "22222222-2222-4222-8222-222222222222";
@@ -3061,5 +3065,576 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
         all_capabilities_ready: false,
       });
     });
+  });
+
+  it("enforces migration 013: preserves owner_edited_title, owner_edited_description, owner_confirmation_note, and linked_decision_id on accept/reject while keeping quote/provenance/approved-lock safeguards", async () => {
+    await db.exec(readFileSync(MIGRATION_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_002_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_003_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_004_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_005_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_006_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_007_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_008_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_009_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_010_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_011_PATH, "utf8"));
+    await db.exec(readFileSync(MIGRATION_012_PATH, "utf8"));
+    const sql013 = readFileSync(MIGRATION_013_PATH, "utf8");
+    await db.exec(sql013);
+    // Idempotent re-execution succeeds cleanly
+    await db.exec(sql013);
+
+    // Capability probe remains all green with single canonical triage_feedback_proposal overload
+    await db.transaction(async (tx) => {
+      await tx.exec(`set local role service_role;`);
+      const capsRes = await tx.query<{ caps: Record<string, unknown> }>(
+        `select public.get_briefready_schema_capabilities() as caps;`
+      );
+      expect(capsRes.rows[0].caps).toMatchObject({
+        rpcs_single_canonical_overload: true,
+        feedback_analysis_ready: true,
+        feedback_draft_ready: true,
+        all_capabilities_ready: true,
+      });
+    });
+
+    await db.exec(
+      `insert into auth.users (id, email) values ('${USER_A_ID}', 'alice@example.com') on conflict (id) do nothing;`
+    );
+
+    const projId = "proj-mig-013";
+    const tokAlice = createHash("sha256").update("mig-013-tok").digest("hex");
+    const snapHash = "e".repeat(64);
+    let revId = "";
+    let stateHash = "";
+    let verifiedEditedPropId = "";
+    let verifiedPlainPropId = "";
+    let unverifiedPropId = "";
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      const created = await tx.query<{ res: { current_revision_id: string; state_hash: string } }>(
+        `select public.create_cloud_project_with_initial_revision(
+           $1, 'Migration 013 Scope', 'SaaS', 'Build SaaS', 1, 70, 'Ready for Estimation', 0, 0, false,
+           '{"analysis":{"project_type":"SaaS"}}'::jsonb
+         ) as res;`,
+        [projId]
+      );
+      revId = created.rows[0].res.current_revision_id;
+      stateHash = created.rows[0].res.state_hash;
+      await tx.exec(`
+        insert into public.client_review_links (id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, expires_at)
+        values ('crl_013_1', '${projId}', '${USER_A_ID}', '${tokAlice}', 1, '${snapHash}', '{"project_title":"M013"}'::jsonb, now() + interval '7 days');
+      `);
+    });
+
+    await db.transaction(async (tx) => {
+      await tx.exec(`set local role service_role;`);
+      await tx.query(
+        `select public.submit_public_client_review($1, 'request_changes', 'Client', 'Use Razorpay for online payments and add audit logs.', 'overall', null, 'idem_013_1');`,
+        [tokAlice]
+      );
+    });
+
+    const respRow = await db.query<{ id: string }>(
+      `select id from public.client_review_responses where project_id = $1;`,
+      [projId]
+    );
+    const respId = respRow.rows[0].id;
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      const batchRes = await tx.query<{
+        res: { proposals: Array<{ id: string; quote_verified: boolean }> };
+      }>(
+        `select public.create_feedback_analysis_batch($1, $2, 1, $3, 'gemini-3.5-flash-lite', '{}'::jsonb, $4::text[], $5::jsonb) as res;`,
+        [
+          projId,
+          revId,
+          stateHash,
+          [respId],
+          JSON.stringify([
+            {
+              source_response_id: respId,
+              verbatim_quote: "Use Razorpay for online payments",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "modify_requirement",
+              target_entity_id: "REQ-001",
+              proposed_title: "Integrate Razorpay",
+              proposed_description: "Integrate Razorpay as the specific payment gateway for online payments.",
+              rationale: "Payment gateway requested.",
+              impact_summary: "Updates payments.",
+            },
+            {
+              source_response_id: respId,
+              verbatim_quote: "add audit logs",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "add_requirement",
+              target_entity_id: null,
+              proposed_title: "Add audit logs",
+              proposed_description: "Track audit log events.",
+              rationale: "Compliance.",
+              impact_summary: "Adds audit trail.",
+            },
+            {
+              source_response_id: respId,
+              verbatim_quote: "nonexistent quote",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "add_requirement",
+              target_entity_id: null,
+              proposed_title: "Unverified",
+              proposed_description: "Must stay blocked.",
+              rationale: "None.",
+              impact_summary: "None.",
+            },
+          ]),
+        ]
+      );
+      verifiedEditedPropId = batchRes.rows[0].res.proposals[0].id;
+      verifiedPlainPropId = batchRes.rows[0].res.proposals[1].id;
+      unverifiedPropId = batchRes.rows[0].res.proposals[2].id;
+    });
+
+    const editedDesc =
+      "The client prefers Razorpay for online payments. Treat this as a stated preference, not a final gateway selection. Confirm the gateway selection and merchant account onboarding before implementation.";
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      // 1. Edit & save
+      const edited = await tx.query<{
+        res: {
+          owner_status: string;
+          owner_edited_title: string | null;
+          owner_edited_description: string | null;
+          owner_confirmation_note: string;
+          linked_decision_id: string | null;
+        };
+      }>(
+        `select public.triage_feedback_proposal($1, $2, 'edited', 'Clarify Razorpay preference', $3, 'Stakeholder note', 'DEC-001') as res;`,
+        [projId, verifiedEditedPropId, editedDesc]
+      );
+      expect(edited.rows[0].res).toMatchObject({
+        owner_status: "edited",
+        owner_edited_title: "Clarify Razorpay preference",
+        owner_edited_description: editedDesc,
+        owner_confirmation_note: "Stakeholder note",
+        linked_decision_id: "DEC-001",
+      });
+
+      // 2. Accept via default args -> preserves all edited fields, note, and decision ID!
+      const accepted = await tx.query<{
+        res: {
+          owner_status: string;
+          owner_edited_title: string | null;
+          owner_edited_description: string | null;
+          owner_confirmation_note: string;
+          linked_decision_id: string | null;
+          proposed_description: string;
+        };
+      }>(
+        `select public.triage_feedback_proposal($1, $2, 'accepted') as res;`,
+        [projId, verifiedEditedPropId]
+      );
+      expect(accepted.rows[0].res).toMatchObject({
+        owner_status: "accepted",
+        owner_edited_title: "Clarify Razorpay preference",
+        owner_edited_description: editedDesc,
+        owner_confirmation_note: "Stakeholder note",
+        linked_decision_id: "DEC-001",
+        proposed_description:
+          "Integrate Razorpay as the specific payment gateway for online payments.",
+      });
+
+      // 3. Reject after editing -> status becomes rejected while preserving edits & note
+      const rejected = await tx.query<{
+        res: {
+          owner_status: string;
+          owner_edited_title: string | null;
+          owner_edited_description: string | null;
+          owner_confirmation_note: string;
+          linked_decision_id: string | null;
+        };
+      }>(
+        `select public.triage_feedback_proposal($1, $2, 'rejected') as res;`,
+        [projId, verifiedEditedPropId]
+      );
+      expect(rejected.rows[0].res).toMatchObject({
+        owner_status: "rejected",
+        owner_edited_title: "Clarify Razorpay preference",
+        owner_edited_description: editedDesc,
+        owner_confirmation_note: "Stakeholder note",
+        linked_decision_id: "DEC-001",
+      });
+
+      // 4. Re-accept preserves edits again
+      const reaccepted = await tx.query<{
+        res: {
+          owner_status: string;
+          owner_edited_title: string | null;
+          owner_edited_description: string | null;
+        };
+      }>(
+        `select public.triage_feedback_proposal($1, $2, 'accepted', null, null, '', null) as res;`,
+        [projId, verifiedEditedPropId]
+      );
+      expect(reaccepted.rows[0].res).toMatchObject({
+        owner_status: "accepted",
+        owner_edited_title: "Clarify Razorpay preference",
+        owner_edited_description: editedDesc,
+      });
+
+      // 5. Accept without editing keeps owner_edited_* as null
+      const plainAccepted = await tx.query<{
+        res: {
+          owner_status: string;
+          owner_edited_title: string | null;
+          owner_edited_description: string | null;
+        };
+      }>(
+        `select public.triage_feedback_proposal($1, $2, 'accepted') as res;`,
+        [projId, verifiedPlainPropId]
+      );
+      expect(plainAccepted.rows[0].res).toMatchObject({
+        owner_status: "accepted",
+        owner_edited_title: null,
+        owner_edited_description: null,
+      });
+    });
+
+    // 6. Unverified proposal still cannot be accepted or edited
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec(
+          `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+        );
+        await tx.query(
+          `select public.triage_feedback_proposal($1, $2, 'accepted');`,
+          [projId, unverifiedPropId]
+        );
+      })
+    ).rejects.toThrow(/BRIEFREADY_INVALID_STATE|Unverified feedback proposals/i);
+
+    // 7. Provenance immutability trigger remains enforced
+    await expect(
+      db.exec(
+        `update public.feedback_proposals set proposed_description = 'Tampered' where id = '${verifiedEditedPropId}';`
+      )
+    ).rejects.toThrow(/PROPOSAL_PROVENANCE_IMMUTABLE/i);
+  });
+
+  it("verifies PostgreSQL JSONB round-trip baseline hashing and Draft Revision #2 integrity without rewriting immutable history", async () => {
+    for (const migPath of [
+      MIGRATION_PATH,
+      MIGRATION_002_PATH,
+      MIGRATION_003_PATH,
+      MIGRATION_004_PATH,
+      MIGRATION_005_PATH,
+      MIGRATION_006_PATH,
+      MIGRATION_007_PATH,
+      MIGRATION_008_PATH,
+      MIGRATION_009_PATH,
+      MIGRATION_010_PATH,
+      MIGRATION_011_PATH,
+      MIGRATION_012_PATH,
+      MIGRATION_013_PATH,
+    ]) {
+      await db.exec(readFileSync(migPath, "utf8"));
+    }
+    const projId = "proj-physio-baseline-pg";
+    const initialState = {
+      version: 1,
+      projectTitle: "Physiotherapy Clinic — Website",
+      updatedAt: "2026-12-14T10:00:00.000Z",
+      analysis: {
+        analysis_id: projId,
+        mode: "live_gemini",
+        model_used: "gemini-3.5-flash-lite",
+        project_type: "website",
+        original_request: "Build a Physiotherapy Clinic Website with booking, Razorpay, and urgent launch.",
+        summary: "Clinic web portal.",
+        requirements: [
+          {
+            id: "REQ-004",
+            title: "Online Appointment Booking",
+            description: "Patients can book clinic appointments online.",
+            category: "functional",
+            status: "CONFIRMED",
+            evidence_quote: "booking",
+            confidence_reason: "Explicit",
+            priority: "HIGH",
+            provenance: [],
+          },
+          {
+            id: "REQ-005",
+            title: "Online Payments",
+            description: "Online payment integration.",
+            category: "technical",
+            status: "UNCLEAR",
+            evidence_quote: "Razorpay",
+            confidence_reason: "Pending gateway confirmation",
+            priority: "HIGH",
+            provenance: [],
+          },
+          {
+            id: "REQ-006",
+            title: "Urgent Launch",
+            description: "Urgent launch without firm date.",
+            category: "deadline",
+            status: "UNCLEAR",
+            evidence_quote: "urgent launch",
+            confidence_reason: "Missing date",
+            priority: "MEDIUM",
+            provenance: [],
+          },
+        ],
+        vague_terms: [],
+        missing_decisions: [],
+        contradictions: [],
+        dependencies: [],
+        deliverables_checklist: [],
+        draft_acceptance_criteria: [],
+        ai_suggestions: [],
+        readiness: {
+          overall_score: 72,
+          classification: "Ready for Estimation",
+          summary: "Mostly scoped.",
+          dimensions: [{ name: "Scope Clarity", weight: 0.25, score: 80, summary: "Good" }],
+          unresolved_decisions_count: 1,
+        },
+        generated_brief: {
+          project_overview: "Manual Owner Overview: Boutique physiotherapy clinic web portal.",
+          confirmed_scope: ["Online Appointment Booking"],
+          open_questions_for_client: [],
+          deliverables: [],
+          assumptions_and_risks: [],
+          out_of_scope_notes: [],
+          recommended_next_steps: [],
+          client_responsibilities: [],
+        },
+        warnings: [],
+      },
+      checklist: [
+        {
+          id: "DEL-001",
+          title: "Online Appointment Booking",
+          confirmed: true,
+          completed: true,
+          estimated_hours: 12.5,
+          source_requirement_id: "REQ-004",
+        },
+        {
+          id: "DEL-006",
+          title: "Required Core Pages",
+          confirmed: false,
+          completed: false,
+          estimated_hours: 10,
+          source_requirement_id: null,
+        },
+      ],
+      decisionLedger: [
+        {
+          id: "DEC-001",
+          title: "Clinic Booking Policy",
+          status: "Confirmed",
+          clientResponse: "24h cancellation window",
+          notes: null,
+        },
+        {
+          id: "DEC-004",
+          title: "Content Responsibility",
+          status: "Unresolved",
+          clientResponse: "",
+        },
+      ],
+      editedBriefFields: { project_overview: true },
+    };
+
+    await db.exec(
+      `insert into auth.users (id, email) values ('${USER_A_ID}', 'alice@example.com') on conflict (id) do nothing;`
+    );
+    const tokHash = createHash("sha256").update("physio-pg-tok").digest("hex");
+    const snapHash = "d".repeat(64);
+    let rev1Id = "";
+    let baseHash = "";
+    let rev2Id = "";
+    let propIds: string[] = [];
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      const created = await tx.query<{
+        res: { id: string; current_revision_id: string; state_hash: string };
+      }>(
+        `select public.create_cloud_project_with_initial_revision($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) as res;`,
+        [
+          projId,
+          "Physiotherapy Clinic Website",
+          "website",
+          "Clinic web portal",
+          1,
+          72,
+          "Ready for Estimation",
+          1,
+          2,
+          false,
+          JSON.stringify(initialState),
+        ]
+      );
+      rev1Id = created.rows[0].res.current_revision_id;
+      baseHash = created.rows[0].res.state_hash;
+      expect(baseHash).toMatch(/^[0-9a-f]{64}$/);
+
+      await tx.exec(`
+        insert into public.client_review_links (id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, expires_at)
+        values ('crl_physio_pg', '${projId}', '${USER_A_ID}', '${tokHash}', 1, '${snapHash}', '{"project_title":"Physiotherapy Clinic Website"}'::jsonb, now() + interval '7 days');
+      `);
+    });
+
+    await db.transaction(async (tx) => {
+      await tx.exec(`set local role service_role;`);
+      await tx.query(
+        `select public.submit_public_client_review($1, 'request_changes', 'Dr. Meera', 'Patient slot viewing, appointment selection, Razorpay preference, Home About Services Appointment Booking Contact pages, clinic logo and photos.', 'overall', null, 'sub_physio_pg');`,
+        [tokHash]
+      );
+    });
+
+    const respRow = await db.query<{ id: string }>(
+      `select id from public.client_review_responses where project_id = $1 limit 1;`,
+      [projId]
+    );
+    const respId = respRow.rows[0].id;
+
+    await db.transaction(async (tx) => {
+      await tx.exec(
+        `select set_config('request.jwt.claim.sub', '${USER_A_ID}', true); set local role authenticated;`
+      );
+      const batch = await tx.query<{ res: { batch: { id: string }; proposals: Array<{ id: string }> } }>(
+        `select public.create_feedback_analysis_batch($1, $2, 1, $3, 'gemini-3.5-flash-lite', '{}'::jsonb, $4::text[], $5::jsonb) as res;`,
+        [
+          projId,
+          rev1Id,
+          baseHash,
+          [respId],
+          JSON.stringify([
+            {
+              source_response_id: respId,
+              verbatim_quote: "Patient slot viewing, appointment selection",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "modify_requirement",
+              target_entity_id: "REQ-004",
+              proposed_title: "Online Appointment Booking",
+              proposed_description: "Patient slot viewing and appointment selection.",
+              rationale: "REQ-004",
+              impact_summary: "REQ-004",
+            },
+            {
+              source_response_id: respId,
+              verbatim_quote: "Razorpay preference",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "modify_requirement",
+              target_entity_id: "REQ-005",
+              proposed_title: "Online Payments (Razorpay Preference)",
+              proposed_description: "Client prefers Razorpay, pending confirmation.",
+              rationale: "REQ-005",
+              impact_summary: "REQ-005",
+            },
+            {
+              source_response_id: respId,
+              verbatim_quote: "Home About Services Appointment Booking Contact pages",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "add_deliverable",
+              target_entity_id: "DEL-006",
+              proposed_title: "Required Core Pages: Home, About, Services, Appointment Booking, and Contact",
+              proposed_description: "Five required website pages.",
+              rationale: "DEL-006",
+              impact_summary: "DEL-006",
+            },
+            {
+              source_response_id: respId,
+              verbatim_quote: "clinic logo and photos",
+              quote_verified: true,
+              verification_failure_reason: "",
+              proposal_type: "clarify_decision",
+              target_entity_id: "DEC-004",
+              proposed_title: "Content Responsibility",
+              proposed_description: "Clinic supplies logo and photos.",
+              rationale: "DEC-004",
+              impact_summary: "DEC-004",
+            },
+          ]),
+        ]
+      );
+      propIds = batch.rows[0].res.proposals.map((p) => p.id);
+      for (const pid of propIds) {
+        await tx.query(`select public.triage_feedback_proposal($1, $2, 'accepted');`, [projId, pid]);
+      }
+      const draftState = structuredClone(initialState);
+      draftState.checklist[1].title =
+        "Required Core Pages: Home, About, Services, Appointment Booking, and Contact";
+      const draftRes = await tx.query<{ res: { revision: { id: string } } }>(
+        `select public.create_feedback_revision_draft($1, $2, $3::text[], 1, $4, 1, $5::jsonb, 'Draft #2', false, 'Physiotherapy Clinic Website', 'website', 'Clinic', 84, 'Ready for Estimation', 1, 2, $6::jsonb) as res;`,
+        [
+          projId,
+          batch.rows[0].res.batch.id,
+          propIds,
+          baseHash,
+          JSON.stringify(draftState),
+          JSON.stringify({
+            applied_proposal_ids: propIds,
+            revision_summary: "Applied all 4 proposals.",
+          }),
+        ]
+      );
+      rev2Id = draftRes.rows[0].res.revision.id;
+    });
+
+    // Verify stored Draft Revision #2 JSONB round-tripping and hash consistency in PostgreSQL
+    const revCheck = await db.query<{
+      status: string;
+      base_state_hash: string;
+      base_snapshot_state: Record<string, unknown>;
+      recomputed_hash: string;
+    }>(
+      `select status,
+              base_state_hash,
+              base_snapshot_state,
+              public.compute_project_state_hash(base_snapshot_schema_version, base_snapshot_state) as recomputed_hash
+       from public.project_revisions
+       where id = $1;`,
+      [rev2Id]
+    );
+    expect(revCheck.rows[0].status).toBe("draft");
+    expect(revCheck.rows[0].base_state_hash).toBe(baseHash);
+    expect(revCheck.rows[0].recomputed_hash).toBe(baseHash);
+
+    // Re-serializing JSONB retrieved from Postgres back through JSON.stringify produces identical hash
+    const roundtripHash = await db.query<{ h: string }>(
+      `select public.compute_project_state_hash(1, $1::jsonb) as h;`,
+      [JSON.stringify(revCheck.rows[0].base_snapshot_state)]
+    );
+    expect(roundtripHash.rows[0].h).toBe(baseHash);
+
+    // Tampering any field breaks hash verification
+    const tampered = structuredClone(revCheck.rows[0].base_snapshot_state);
+    (tampered as { projectTitle: string }).projectTitle = "Tampered Title";
+    const tamperedHash = await db.query<{ h: string }>(
+      `select public.compute_project_state_hash(1, $1::jsonb) as h;`,
+      [JSON.stringify(tampered)]
+    );
+    expect(tamperedHash.rows[0].h).not.toBe(baseHash);
   });
 });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from typing import Any, List, Optional, Sequence
@@ -773,3 +774,342 @@ def test_supabase_project_store_feedback_rpcs_use_caller_jwt_never_secret_key() 
         assert hdrs.get("apikey") == "sb_publishable_test"
         assert hdrs.get("authorization") == f"Bearer {alice.access_token}"
         assert "sb_secret_NEVER_FOR_FEEDBACK" not in json.dumps(hdrs)
+
+
+def test_triage_accept_preserves_saved_edits_notes_and_decisions_across_reloads_and_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_desc = "Integrate Razorpay as the specific payment gateway for online payments."
+    edited_desc = (
+        "The client prefers Razorpay for online payments. Treat this as a stated preference, "
+        "not a final gateway selection. Confirm the gateway selection and merchant account "
+        "onboarding before implementation."
+    )
+    edited_title = "Clarify Razorpay preference before gateway selection"
+    saved_note = "Confirmed preference vs final selection on stakeholder call."
+
+    fake_dec = _FakeFeedbackDecomposer(
+        lambda _ctx, responses: (
+            LLMFeedbackDecompositionOutput(
+                proposals=[
+                    LLMFeedbackProposalCandidate(
+                        source_response_id=responses[0].id,
+                        verbatim_quote="use Razorpay for online payments",
+                        proposal_type="modify_requirement",
+                        target_entity_id="REQ-001",
+                        proposed_title="Integrate Razorpay payment gateway",
+                        proposed_description=original_desc,
+                        rationale="Client mentioned Razorpay.",
+                        impact_summary="Updates payment gateway requirement.",
+                    ),
+                    LLMFeedbackProposalCandidate(
+                        source_response_id=responses[0].id,
+                        verbatim_quote="send weekly status emails",
+                        proposal_type="add_deliverable",
+                        proposed_title="Weekly status emails",
+                        proposed_description="Send weekly status updates to stakeholders.",
+                        rationale="Client asked for updates.",
+                        impact_summary="Adds weekly email cadence.",
+                    ),
+                    LLMFeedbackProposalCandidate(
+                        source_response_id=responses[0].id,
+                        verbatim_quote="fabricated non-existent quote",
+                        proposal_type="add_requirement",
+                        proposed_title="Ungrounded proposal",
+                        proposed_description="Should remain blocked.",
+                        rationale="Fake.",
+                        impact_summary="None.",
+                    ),
+                ]
+            ),
+            "gemini-3.5-flash-lite",
+            None,
+        )
+    )
+    _app, client, store, _quota, alice, _bob, _settings = _setup_app(
+        monkeypatch, decomposer=fake_dec
+    )
+    _proj, rids = _seed_project_and_responses(
+        store,
+        alice,
+        "proj-triage-preserve",
+        [
+            (
+                "request_changes",
+                "We would like to use Razorpay for online payments and send weekly status emails.",
+            )
+        ],
+    )
+    headers_a = {"Authorization": f"Bearer {alice.access_token}"}
+
+    analyze_res = client.post(
+        "/api/projects/proj-triage-preserve/feedback/analyze",
+        headers=headers_a,
+        json={"response_ids": [rids[0]], "privacy_acknowledged": True},
+    )
+    assert analyze_res.status_code == 201
+    batch_id = analyze_res.json()["batch"]["id"]
+    p_razorpay, p_weekly, p_unverified = analyze_res.json()["proposals"]
+
+    # 1. Edit & Save first proposal (title, description, note, linked_decision_id)
+    edit_res = client.patch(
+        f"/api/projects/proj-triage-preserve/feedback/proposals/{p_razorpay['id']}",
+        headers=headers_a,
+        json={
+            "status": "edited",
+            "edited_title": edited_title,
+            "edited_description": edited_desc,
+            "confirmation_note": saved_note,
+            "linked_decision_id": "DEC-001",
+        },
+    )
+    assert edit_res.status_code == 200
+    edited_prop = edit_res.json()["proposal"]
+    assert edited_prop["owner_status"] == "edited"
+    assert edited_prop["owner_edited_title"] == edited_title
+    assert edited_prop["owner_edited_description"] == edited_desc
+    assert edited_prop["owner_confirmation_note"] == saved_note
+    assert edited_prop["linked_decision_id"] == "DEC-001"
+
+    # Simulate refresh / re-login read before Accept
+    reopened_before_accept = client.get(
+        f"/api/projects/proj-triage-preserve/feedback/batches/{batch_id}",
+        headers=headers_a,
+    )
+    assert reopened_before_accept.status_code == 200
+    reloaded_p = next(
+        p for p in reopened_before_accept.json()["proposals"] if p["id"] == p_razorpay["id"]
+    )
+    assert reloaded_p["owner_edited_description"] == edited_desc
+
+    # 2. Accept after Edit (status-only payload) MUST preserve edited fields, note, and decision link
+    accept_res = client.patch(
+        f"/api/projects/proj-triage-preserve/feedback/proposals/{p_razorpay['id']}",
+        headers=headers_a,
+        json={"status": "accepted"},
+    )
+    assert accept_res.status_code == 200
+    accepted_prop = accept_res.json()["proposal"]
+    assert accepted_prop["owner_status"] == "accepted"
+    assert accepted_prop["owner_edited_title"] == edited_title
+    assert accepted_prop["owner_edited_description"] == edited_desc
+    assert accepted_prop["owner_confirmation_note"] == saved_note
+    assert accepted_prop["linked_decision_id"] == "DEC-001"
+    # Original immutable AI fields remain untouched
+    assert accepted_prop["proposed_title"] == "Integrate Razorpay payment gateway"
+    assert accepted_prop["proposed_description"] == original_desc
+    assert accepted_prop["verbatim_quote"] == "use Razorpay for online payments"
+    assert accepted_prop["quote_verified"] is True
+
+    # Even if a stale client sends null/empty defaults with status="accepted", saved edits stay intact
+    stale_accept_res = client.patch(
+        f"/api/projects/proj-triage-preserve/feedback/proposals/{p_razorpay['id']}",
+        headers=headers_a,
+        json={
+            "status": "accepted",
+            "edited_title": None,
+            "edited_description": None,
+            "confirmation_note": "",
+            "linked_decision_id": None,
+        },
+    )
+    assert stale_accept_res.status_code == 200
+    assert stale_accept_res.json()["proposal"]["owner_edited_title"] == edited_title
+    assert stale_accept_res.json()["proposal"]["owner_edited_description"] == edited_desc
+    assert stale_accept_res.json()["proposal"]["owner_confirmation_note"] == saved_note
+    assert stale_accept_res.json()["proposal"]["linked_decision_id"] == "DEC-001"
+
+    # Re-fetch after refresh/re-login confirms persisted state
+    reopened_after_accept = client.get(
+        f"/api/projects/proj-triage-preserve/feedback/proposals",
+        headers=headers_a,
+    )
+    assert reopened_after_accept.status_code == 200
+    persisted_razorpay = next(
+        p for p in reopened_after_accept.json()["proposals"] if p["id"] == p_razorpay["id"]
+    )
+    assert persisted_razorpay["owner_status"] == "accepted"
+    assert persisted_razorpay["owner_edited_title"] == edited_title
+    assert persisted_razorpay["owner_edited_description"] == edited_desc
+    assert persisted_razorpay["owner_confirmation_note"] == saved_note
+    assert persisted_razorpay["linked_decision_id"] == "DEC-001"
+
+    # 3. Accept without editing preserves proposed wording and keeps owner_edited_* as None
+    no_edit_accept = client.patch(
+        f"/api/projects/proj-triage-preserve/feedback/proposals/{p_weekly['id']}",
+        headers=headers_a,
+        json={"status": "accepted"},
+    )
+    assert no_edit_accept.status_code == 200
+    assert no_edit_accept.json()["proposal"]["owner_status"] == "accepted"
+    assert no_edit_accept.json()["proposal"]["owner_edited_title"] is None
+    assert no_edit_accept.json()["proposal"]["owner_edited_description"] is None
+
+    # 4. Reject after editing updates status to rejected while preserving saved edits & note
+    reject_res = client.patch(
+        f"/api/projects/proj-triage-preserve/feedback/proposals/{p_razorpay['id']}",
+        headers=headers_a,
+        json={"status": "rejected"},
+    )
+    assert reject_res.status_code == 200
+    rejected_prop = reject_res.json()["proposal"]
+    assert rejected_prop["owner_status"] == "rejected"
+    assert rejected_prop["owner_edited_title"] == edited_title
+    assert rejected_prop["owner_edited_description"] == edited_desc
+    assert rejected_prop["owner_confirmation_note"] == saved_note
+    assert rejected_prop["linked_decision_id"] == "DEC-001"
+
+    # Unverified proposal remains blocked from accept/edit
+    assert (
+        client.patch(
+            f"/api/projects/proj-triage-preserve/feedback/proposals/{p_unverified['id']}",
+            headers=headers_a,
+            json={"status": "accepted"},
+        ).status_code
+        == 422
+    )
+
+    # 5. Concurrent edit + accept updates serialize safely without losing saved edits
+    def _do_edit() -> FeedbackProposalRecord:
+        return store.triage_feedback_proposal(
+            alice,
+            "proj-triage-preserve",
+            p_weekly["id"],
+            FeedbackProposalTriageRequest(
+                status="edited",
+                edited_title="Bi-weekly status summary",
+                edited_description="Send stakeholder status summaries every two weeks.",
+                confirmation_note="Agreed bi-weekly cadence.",
+            ),
+        )
+
+    def _do_accept() -> FeedbackProposalRecord:
+        return store.triage_feedback_proposal(
+            alice,
+            "proj-triage-preserve",
+            p_weekly["id"],
+            FeedbackProposalTriageRequest(status="accepted"),
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_edit = pool.submit(_do_edit)
+        f_accept = pool.submit(_do_accept)
+        res_edit = f_edit.result()
+        res_accept = f_accept.result()
+        assert res_edit.owner_edited_description == "Send stakeholder status summaries every two weeks."
+        assert res_accept.owner_status in ("accepted", "edited")
+
+    final_accept = store.triage_feedback_proposal(
+        alice,
+        "proj-triage-preserve",
+        p_weekly["id"],
+        FeedbackProposalTriageRequest(status="accepted"),
+    )
+    assert final_accept.owner_status == "accepted"
+    assert final_accept.owner_edited_title == "Bi-weekly status summary"
+    assert final_accept.owner_edited_description == "Send stakeholder status summaries every two weeks."
+    assert final_accept.owner_confirmation_note == "Agreed bi-weekly cadence."
+
+
+def test_supabase_project_store_triage_accept_sends_null_optional_fields_and_preserves_edits() -> None:
+    rpc_bodies: list[dict[str, Any]] = []
+    alice = AuthenticatedUser(
+        user_id=USER_A,
+        email="alice@example.com",
+        role="authenticated",
+        access_token="alice-jwt-secretless",
+    )
+    persisted_row = {
+        "id": "fprop_sb_edit_accept",
+        "project_id": "proj-fb-sb",
+        "owner_id": USER_A,
+        "batch_id": "fbat_sb_1",
+        "source_response_id": "crr_sb_1",
+        "source_review_link_id": "crl_sb_1",
+        "source_snapshot_hash": "c" * 64,
+        "verbatim_quote": "Razorpay for online payments",
+        "quote_verified": True,
+        "verification_failure_reason": "",
+        "proposal_type": "modify_requirement",
+        "target_entity_id": "REQ-001",
+        "proposed_title": "Integrate Razorpay",
+        "proposed_description": "Integrate Razorpay as the specific payment gateway for online payments.",
+        "rationale": "Requested.",
+        "impact_summary": "Updates payment requirement.",
+        "owner_status": "pending",
+        "owner_edited_title": None,
+        "owner_edited_description": None,
+        "owner_confirmation_note": "",
+        "linked_decision_id": None,
+        "created_at": "2026-12-13T10:02:00Z",
+        "updated_at": "2026-12-13T10:02:00Z",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        path = request.url.path
+        if path.endswith("/rpc/triage_feedback_proposal"):
+            rpc_bodies.append(body)
+            if body["p_status"] == "edited":
+                persisted_row["owner_status"] = "edited"
+                persisted_row["owner_edited_title"] = body["p_edited_title"]
+                persisted_row["owner_edited_description"] = body["p_edited_description"]
+                if body["p_confirmation_note"] is not None:
+                    persisted_row["owner_confirmation_note"] = body["p_confirmation_note"]
+                if body["p_linked_decision_id"] is not None:
+                    persisted_row["linked_decision_id"] = body["p_linked_decision_id"] or None
+            else:
+                persisted_row["owner_status"] = body["p_status"]
+                if body["p_confirmation_note"]:
+                    persisted_row["owner_confirmation_note"] = body["p_confirmation_note"]
+                if body["p_linked_decision_id"]:
+                    persisted_row["linked_decision_id"] = body["p_linked_decision_id"]
+            return httpx.Response(200, json=dict(persisted_row))
+        if path.endswith("/client_review_responses"):
+            return httpx.Response(200, json=[])
+        if path.endswith("/client_review_links"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={})
+
+    store = SupabaseProjectStore(
+        supabase_url="https://example-project.supabase.co",
+        apikey="sb_publishable_test",
+        secret_key="sb_secret_NEVER_FOR_FEEDBACK",
+        transport=httpx.MockTransport(handler),
+    )
+
+    edited = store.triage_feedback_proposal(
+        alice,
+        "proj-fb-sb",
+        "fprop_sb_edit_accept",
+        FeedbackProposalTriageRequest(
+            status="edited",
+            edited_title="Clarify Razorpay preference",
+            edited_description="Confirm gateway selection before implementation.",
+            confirmation_note="Owner clarified preference.",
+            linked_decision_id="DEC-001",
+        ),
+    )
+    assert edited.owner_status == "edited"
+    assert edited.owner_edited_description == "Confirm gateway selection before implementation."
+
+    accepted = store.triage_feedback_proposal(
+        alice,
+        "proj-fb-sb",
+        "fprop_sb_edit_accept",
+        FeedbackProposalTriageRequest(status="accepted"),
+    )
+    assert rpc_bodies[1] == {
+        "p_project_id": "proj-fb-sb",
+        "p_proposal_id": "fprop_sb_edit_accept",
+        "p_status": "accepted",
+        "p_edited_title": None,
+        "p_edited_description": None,
+        "p_confirmation_note": None,
+        "p_linked_decision_id": None,
+    }
+    assert accepted.owner_status == "accepted"
+    assert accepted.owner_edited_title == "Clarify Razorpay preference"
+    assert accepted.owner_edited_description == "Confirm gateway selection before implementation."
+    assert accepted.owner_confirmation_note == "Owner clarified preference."
+    assert accepted.linked_decision_id == "DEC-001"

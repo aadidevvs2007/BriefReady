@@ -500,3 +500,220 @@ def test_phase4_legacy_pre_011_baseline_hash_match_vs_unavailable_and_caller_jwt
     assert cmp_sb.baseline_source == "revision_baseline"
     assert "sb_secret_NEVER_USED" not in json.dumps(seen_headers)
     assert all(h.get("authorization") == "Bearer alice-jwt-compare" for h in seen_headers)
+
+
+def test_canonical_hash_matches_postgresql_jsonb_serialization_and_baseline_verification_integrity() -> None:
+    """Verify Python canonical hashing matches PostgreSQL jsonb::text SHA-256 and fails closed on tampering."""
+    from decimal import Decimal
+    from app.services.example_project import build_example_project_state
+
+    # 1. Known real PostgreSQL `public.compute_project_state_hash` golden digests
+    ex_state = build_example_project_state().model_dump(mode="json")
+    assert _compute_canonical_state_hash(1, ex_state) == _compute_canonical_state_hash(
+        1, copy.deepcopy(ex_state)
+    )
+    pg_edge_state = {
+        "version": 1,
+        "projectTitle": "Physiotherapy Clinic — Website",
+        "nums": [1, 1, 1.5, 0, -2.5],
+        "nested": {
+            "z": None,
+            "a": [],
+            "emptyObj": {},
+            "text": 'line1\nline2\t"quoted"\\slash/fwd',
+        },
+    }
+    assert _compute_canonical_state_hash(1, pg_edge_state) == (
+        "a4cd767611b85ff6ae23765d40e8d31200011bc674c644fa2aa064fbd18abd22"
+    )
+    pg_key_order_state = {"a": 1, "bb": 2, "aa": 3, "z": "é", "emoji": "🏥"}
+    assert _compute_canonical_state_hash(1, pg_key_order_state) == (
+        "ce7fa3053b859d76d2dc5b3ed42b02fb0e8314dda0c096e3f35b26250e7beb87"
+    )
+
+    # 2. Repeated canonicalization is deterministic; explicit null, numeric scale, Unicode NFD/NFC, and array order are preserved
+    h_base = _compute_canonical_state_hash(1, pg_edge_state)
+    assert h_base == _compute_canonical_state_hash(1, copy.deepcopy(pg_edge_state))
+    assert _compute_canonical_state_hash(1, {"a": 1, "b": None}) != _compute_canonical_state_hash(1, {"a": 1})
+    assert _compute_canonical_state_hash(1, {"v": 1}) != _compute_canonical_state_hash(1, {"v": Decimal("1.0")})
+    assert _compute_canonical_state_hash(1, {"v": Decimal("-0.0")}) == _compute_canonical_state_hash(1, {"v": Decimal("0.0")})
+    assert _compute_canonical_state_hash(1, {"v": 1e-7}) == _compute_canonical_state_hash(1, {"v": Decimal("0.0000001")})
+    assert _compute_canonical_state_hash(1, {"s": "cafe\u0301"}) != _compute_canonical_state_hash(1, {"s": "caf\u00e9"})
+    assert _compute_canonical_state_hash(1, {"arr": ["Home", "About"]}) != _compute_canonical_state_hash(1, {"arr": ["About", "Home"]})
+    assert _compute_canonical_state_hash(1, {"ts": "2026-12-14T12:30:00Z"}) != _compute_canonical_state_hash(1, {"ts": "2026-12-14T12:30:00+00:00"})
+
+    # 3. Simulated Supabase JSONB round-trip recovery for Draft Revision #2:
+    #    Even when raw stored JSONB omits Pydantic optional default fields and uses int `12` in a float field
+    #    (which Pydantic would normalize to `12.0` + defaulted lists), hash verification hashes raw JSONB fidelity.
+    raw_base_state = _sample_state_payload(project_id="proj-sb-recover")
+    raw_base_state.pop("removedChecklistIds", None)
+    raw_base_state.pop("traceabilityLinks", None)
+    raw_base_state["checklist"] = [
+        {
+            "id": "DEL-006",
+            "title": "Required Core Pages",
+            "confirmed": False,
+            "completed": False,
+            "status_label": "Unclear — confirmation needed",
+            "estimated_hours": 12,
+        }
+    ]
+    raw_base_state["updatedAt"] = "2026-12-14T10:00:00Z"
+    base_pg_hash = _compute_canonical_state_hash(1, raw_base_state)
+    snap_state = _sample_state_payload(project_id="proj-sb-recover")
+    snap_state["checklist"] = [
+        {
+            "id": "DEL-006",
+            "title": "Required Core Pages: Home, About, Services, Appointment Booking, and Contact",
+            "confirmed": True,
+            "completed": False,
+            "status_label": "Confirmed",
+            "estimated_hours": 12.0,
+        }
+    ]
+    snap_pg_hash = _compute_canonical_state_hash(1, snap_state)
+
+    alice = AuthenticatedUser(
+        user_id=USER_A,
+        email="alice@example.com",
+        role="authenticated",
+        access_token="alice-jwt-recover",
+    )
+
+    def _make_transport(
+        *,
+        stored_hash: str,
+        tamper_baseline_title: bool = False,
+    ) -> httpx.MockTransport:
+        served_base = copy.deepcopy(raw_base_state)
+        if tamper_baseline_title:
+            served_base["checklist"][0]["title"] = "TAMPERED BASELINE"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/projects"):
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": "proj-sb-recover",
+                            "owner_id": USER_A,
+                            "project_name": "Physiotherapy Clinic Website",
+                            "project_type": "website",
+                            "snippet": "Physiotherapy clinic brief",
+                            "schema_version": 1,
+                            "version": 1,
+                            "state_hash": base_pg_hash,
+                            "current_revision_id": "rev_1",
+                            "readiness_score": 72,
+                            "readiness_classification": "Ready for Estimation",
+                            "unresolved_decisions": 1,
+                            "total_decisions": 2,
+                            "is_example": False,
+                            "state": raw_base_state,
+                            "created_at": "2026-12-14T10:00:00Z",
+                            "updated_at": "2026-12-14T10:00:00Z",
+                        }
+                    ],
+                )
+            if path.endswith("/project_revisions"):
+                return httpx.Response(
+                    200,
+                    content=json.dumps(
+                        [
+                            {
+                                "id": "rev_draft_2",
+                                "project_id": "proj-sb-recover",
+                                "owner_id": USER_A,
+                                "revision_number": 2,
+                                "revision_kind": "feedback_rerun",
+                                "status": "draft",
+                                "label": "Physiotherapy Draft #2",
+                                "snapshot_project_name": "Physiotherapy Clinic Website",
+                                "snapshot_project_type": "website",
+                                "snapshot_snippet": "Physiotherapy clinic brief",
+                                "snapshot_readiness_score": 82,
+                                "snapshot_readiness_classification": "Ready for Estimation",
+                                "snapshot_unresolved_decisions": 1,
+                                "snapshot_total_decisions": 2,
+                                "parent_revision_id": "rev_1",
+                                "restored_from_revision_id": None,
+                                "base_project_version": 1,
+                                "base_state_hash": stored_hash,
+                                "base_snapshot_schema_version": 1,
+                                "base_snapshot_state": served_base,
+                                "base_project_metadata": {
+                                    "project_name": "Physiotherapy Clinic Website",
+                                    "project_type": "website",
+                                    "snippet": "Physiotherapy clinic brief",
+                                    "version": 1,
+                                    "state_hash": stored_hash,
+                                    "current_revision_id": "rev_1",
+                                    "readiness_score": 72,
+                                    "readiness_classification": "Ready for Estimation",
+                                    "unresolved_decisions": 1,
+                                    "total_decisions": 2,
+                                    "is_example": False,
+                                    "schema_version": 1,
+                                },
+                                "review_metadata": {"batch_id": "fbat_1"},
+                                "snapshot_schema_version": 1,
+                                "snapshot_state": snap_state,
+                                "snapshot_hash": snap_pg_hash,
+                                "created_at": "2026-12-14T11:00:00Z",
+                            }
+                        ]
+                    ).encode("utf-8"),
+                    headers={"content-type": "application/json"},
+                )
+            return httpx.Response(200, json=[])
+
+        return httpx.MockTransport(handler)
+
+    # 3a. Valid recovery succeeds with exact baseline
+    ok_store = SupabaseProjectStore(
+        supabase_url="https://example-project.supabase.co",
+        apikey="sb_publishable_recover",
+        secret_key="",
+        transport=_make_transport(stored_hash=base_pg_hash),
+    )
+    ok_cmp = ok_store.get_revision_compare_context(alice, "proj-sb-recover", "rev_draft_2")
+    assert ok_cmp.baseline_available is True
+    assert ok_cmp.baseline_exact is True
+    assert ok_cmp.baseline_source == "revision_baseline"
+    assert ok_cmp.baseline_state is not None
+    assert ok_cmp.baseline_state.checklist[0].title == "Required Core Pages"
+    assert ok_cmp.revision.snapshot_state.checklist[0].title == (
+        "Required Core Pages: Home, About, Services, Appointment Booking, and Contact"
+    )
+
+    # 3b. Genuine snapshot modification fails verification
+    tampered_store = SupabaseProjectStore(
+        supabase_url="https://example-project.supabase.co",
+        apikey="sb_publishable_recover",
+        secret_key="",
+        transport=_make_transport(stored_hash=base_pg_hash, tamper_baseline_title=True),
+    )
+    bad_cmp = tampered_store.get_revision_compare_context(alice, "proj-sb-recover", "rev_draft_2")
+    assert bad_cmp.baseline_available is False
+    assert bad_cmp.baseline_exact is False
+    assert bad_cmp.baseline_source == "unavailable"
+    assert bad_cmp.baseline_state is None
+    assert "failed canonical hash verification" in (bad_cmp.baseline_unavailable_reason or "")
+
+    # 3c. Missing or malformed base_state_hash fails closed
+    for invalid_hash in ("", "not-hex", "A" * 64):
+        invalid_hash_store = SupabaseProjectStore(
+            supabase_url="https://example-project.supabase.co",
+            apikey="sb_publishable_recover",
+            secret_key="",
+            transport=_make_transport(stored_hash=invalid_hash),
+        )
+        inv_cmp = invalid_hash_store.get_revision_compare_context(
+            alice, "proj-sb-recover", "rev_draft_2"
+        )
+        assert inv_cmp.baseline_available is False
+        assert inv_cmp.baseline_exact is False
+        assert inv_cmp.baseline_source == "unavailable"
+        assert inv_cmp.baseline_state is None
+        assert "missing or malformed" in (inv_cmp.baseline_unavailable_reason or "")

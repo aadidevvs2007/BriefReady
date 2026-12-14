@@ -196,6 +196,7 @@ export function ClientFeedbackIntelligencePanel({
         );
         setActiveBatchId(detail.batch.id);
         setActiveProposals(detail.proposals);
+        setEditingProposalId(null);
         setBatches((prev) =>
           prev.some((b) => b.id === detail.batch.id)
             ? prev.map((b) => (b.id === detail.batch.id ? detail.batch : b))
@@ -233,6 +234,7 @@ export function ClientFeedbackIntelligencePanel({
         );
         setActiveBatchId(detail.batch.id);
         setActiveProposals(detail.proposals);
+        setEditingProposalId(null);
       } else {
         setActiveBatchId(null);
         setActiveProposals([]);
@@ -295,6 +297,10 @@ export function ClientFeedbackIntelligencePanel({
     setAnalysisNotice(null);
     setAnalyzeError(null);
     setTriageError(null);
+    setEditingProposalId(null);
+    setEditTitle("");
+    setEditDescription("");
+    setEditNote("");
   }, [projectId]);
 
   useEffect(() => {
@@ -514,17 +520,28 @@ export function ClientFeedbackIntelligencePanel({
     setTriagingProposalId(proposal.id);
     setTriageError(null);
     try {
+      const payload: {
+        status: FeedbackProposalStatus;
+        edited_title?: string;
+        edited_description?: string;
+        confirmation_note?: string;
+      } = { status };
+      if (overrides) {
+        if (overrides.edited_title !== undefined) {
+          payload.edited_title = overrides.edited_title;
+        }
+        if (overrides.edited_description !== undefined) {
+          payload.edited_description = overrides.edited_description;
+        }
+        if (overrides.confirmation_note !== undefined) {
+          payload.confirmation_note = overrides.confirmation_note;
+        }
+      }
       const res = await triageProjectFeedbackProposal(
         accessToken,
         projectId,
         proposal.id,
-        {
-          status,
-          edited_title: overrides?.edited_title,
-          edited_description: overrides?.edited_description,
-          confirmation_note: overrides?.confirmation_note ?? "",
-          linked_decision_id: proposal.linked_decision_id ?? null,
-        }
+        payload
       );
       updateProposalInState(res.proposal);
       if (status === "edited") {
@@ -1272,12 +1289,8 @@ export function ClientFeedbackIntelligencePanel({
                     const isEditing = editingProposalId === proposal.id;
                     const isSaving = triagingProposalId === proposal.id;
                     const effectiveTitle =
-                      proposal.owner_status === "edited" &&
-                      proposal.owner_edited_title
-                        ? proposal.owner_edited_title
-                        : proposal.proposed_title;
+                      proposal.owner_edited_title || proposal.proposed_title;
                     const effectiveDescription =
-                      proposal.owner_status === "edited" &&
                       proposal.owner_edited_description !== null
                         ? proposal.owner_edited_description
                         : proposal.proposed_description;
@@ -1414,8 +1427,7 @@ export function ClientFeedbackIntelligencePanel({
                                 <h5 className="text-sm font-semibold text-slate-900">
                                   {effectiveTitle}
                                 </h5>
-                                {proposal.owner_status === "edited" &&
-                                  proposal.owner_edited_title &&
+                                {proposal.owner_edited_title &&
                                   proposal.owner_edited_title !==
                                     proposal.proposed_title && (
                                     <p className="text-[11px] text-slate-500">

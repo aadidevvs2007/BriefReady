@@ -1121,12 +1121,17 @@ test.describe("Real Middleware & Prefetch Cache Auth Regression", () => {
             });
           }
           const body = JSON.parse(req.postData() || "{}");
+          const isEdited = body.status === "edited";
           const updated = {
             ...existing,
             owner_status: body.status,
-            owner_edited_title: body.status === "edited" ? body.edited_title : null,
-            owner_edited_description: body.status === "edited" ? body.edited_description : null,
-            owner_confirmation_note: body.confirmation_note || "",
+            owner_edited_title: isEdited ? body.edited_title : existing.owner_edited_title,
+            owner_edited_description: isEdited
+              ? body.edited_description
+              : existing.owner_edited_description,
+            owner_confirmation_note: isEdited
+              ? (body.confirmation_note ?? existing.owner_confirmation_note)
+              : (body.confirmation_note || existing.owner_confirmation_note),
           };
           proposalsById.set(propId, updated);
           proposalsByProject[pid] = (proposalsByProject[pid] || []).map((p) =>

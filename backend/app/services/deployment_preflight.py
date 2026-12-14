@@ -32,6 +32,7 @@ EXPECTED_MIGRATIONS: Tuple[str, ...] = (
     "010_phase3_feedback_revision_lineage.sql",
     "011_phase4_draft_baseline_and_review_metadata.sql",
     "012_schema_capability_probe.sql",
+    "013_preserve_edited_proposal_on_accept.sql",
 )
 
 EXPECTED_FINAL_RPC_SIGNATURES: Dict[str, Tuple[str, ...]] = {
@@ -318,7 +319,7 @@ def run_offline_repo_preflight(
 
     actual_files = sorted(p.name for p in migrations_dir.glob("*.sql"))
     seq_ok = list(expected_migrations) == actual_files
-    checks["migration_sequence_001_to_012"] = seq_ok
+    checks["migration_sequence_001_to_013"] = seq_ok
     if not seq_ok:
         missing = sorted(set(expected_migrations) - set(actual_files))
         extra = sorted(set(actual_files) - set(expected_migrations))
@@ -388,12 +389,15 @@ def run_offline_repo_preflight(
     # trigger functions revoke from public, anon, authenticated, service_role
     sql_008 = re.sub(r"\s+", " ", per_file_sql.get("008_enforce_project_revision_invariants.sql", "").lower())
     sql_012 = re.sub(r"\s+", " ", per_file_sql.get("012_schema_capability_probe.sql", "").lower())
+    sql_013 = re.sub(r"\s+", " ", per_file_sql.get("013_preserve_edited_proposal_on_accept.sql", "").lower())
     grants_ok = (
         "revoke insert on table public.projects from public, anon, authenticated, service_role" in sql_008
         and "grant execute on function public.get_briefready_schema_capabilities() to service_role" in sql_012
+        and "grant execute on function public.triage_feedback_proposal( text, text, text, text, text, text, text ) to authenticated" in sql_013
         and "revoke all on function public.guard_project_revision_immutability() from public, anon, authenticated, service_role" in lowered_all
         and "revoke all on function public.guard_feedback_proposal_mutation() from public, anon, authenticated, service_role" in lowered_all
         and "notify pgrst, 'reload schema'" in sql_012
+        and "notify pgrst, 'reload schema'" in sql_013
     )
     checks["grants_revokes_and_postgrest_reload_declared"] = grants_ok
     if not grants_ok:

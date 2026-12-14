@@ -223,9 +223,14 @@ def build_deterministic_brief(
             constraints_and_deadlines.append(f"[{r.id}] {r.title}: {r.description}")
     for r in unclear_reqs:
         if r.category in {"deadline", "quantitative", "technical", "quality", "design"}:
-            constraints_and_deadlines.append(
-                f"[{r.id}] {r.title}: To be confirmed — '{r.evidence_quote or 'unstated'}'"
-            )
+            if (r.evidence_source == "client_feedback" or r.feedback_provenance is not None) and r.description.strip():
+                constraints_and_deadlines.append(
+                    f"[{r.id}] {r.title}: To be confirmed — {r.description.strip()}"
+                )
+            else:
+                constraints_and_deadlines.append(
+                    f"[{r.id}] {r.title}: To be confirmed — '{r.evidence_quote or 'unstated'}'"
+                )
     if not any(r.category == "deadline" for r in requirements):
         constraints_and_deadlines.append("Target deadline: To be confirmed")
     if not constraints_and_deadlines:
@@ -287,9 +292,36 @@ def build_deterministic_brief(
     for r in unclear_reqs:
         if r.id in resolved_requirement_ids:
             continue
-        outstanding_decisions.append(
-            f"[{r.id} - UNCLEAR] {r.title}: To be confirmed ({r.explanation})"
+        detail = (
+            r.description.strip()
+            if (r.evidence_source == "client_feedback" or r.feedback_provenance is not None)
+            and r.description.strip()
+            else r.explanation
         )
+        outstanding_decisions.append(
+            f"[{r.id} - UNCLEAR] {r.title}: To be confirmed ({detail})"
+        )
+    for d_res in decision_resolutions:
+        if d_res.status in {"Confirmed", "Rejected", "Deferred"}:
+            continue
+        summary = d_res.decision_summary.strip()
+        if not summary:
+            continue
+        line = f"[{d_res.id} - {d_res.status}] {d_res.title}: {summary} (Pending client confirmation)"
+        if line not in outstanding_decisions:
+            outstanding_decisions.append(line)
+        if (
+            d_res.category.strip().lower() == "content"
+            or "content" in d_res.title.lower()
+            or "responsibility" in d_res.title.lower()
+        ):
+            resp_line = f"[{d_res.id} - Pending Client Confirmation] {d_res.title}: {summary}"
+            if responsibilities == [
+                "Client & developer responsibilities (content, assets, hosting): To be confirmed"
+            ]:
+                responsibilities = [resp_line]
+            elif resp_line not in responsibilities:
+                responsibilities.append(resp_line)
     for dec in missing_decisions:
         # Check if a linked clarification question or Decision Ledger item has resolved this item
         linked_confirmed = any(

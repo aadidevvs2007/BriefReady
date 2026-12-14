@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Literal, Optional
+import math
+from typing import Annotated, Any, Dict, List, Literal, Optional, get_args
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.analysis import (
@@ -207,12 +208,14 @@ class FeedbackProposalTriageRequest(BaseModel):
     status: FeedbackProposalStatus
     edited_title: Optional[str] = Field(default=None, max_length=300)
     edited_description: Optional[str] = Field(default=None, max_length=4000)
-    confirmation_note: str = Field(default="", max_length=2000)
+    confirmation_note: Optional[str] = Field(default=None, max_length=2000)
     linked_decision_id: Optional[str] = Field(default=None, max_length=120)
 
     @field_validator("confirmation_note")
     @classmethod
-    def normalize_note(cls, value: str) -> str:
+    def normalize_note(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
         return value.strip()[:2000]
 
     @field_validator("linked_decision_id")
@@ -282,6 +285,13 @@ class LLMDeliverableDeltaOp(BaseModel):
     description: str = Field(default="", max_length=2000)
     estimated_hours: Optional[float] = Field(default=None, ge=0, le=10000)
 
+    @field_validator("estimated_hours")
+    @classmethod
+    def validate_finite_hours(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("estimated_hours must be finite.")
+        return value
+
 
 class LLMBriefSectionPatch(BaseModel):
     """Bounded patch updating narrative brief sections."""
@@ -327,6 +337,167 @@ class LLMFeedbackRevisionDeltaOutput(BaseModel):
         default_factory=list, max_length=20
     )
     revision_summary: str = Field(min_length=1, max_length=600)
+
+    @field_validator("revision_summary")
+    @classmethod
+    def validate_non_empty_summary(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("revision_summary must be non-empty.")
+        return trimmed[:600]
+
+
+# ---------------------------------------------------------------------------
+# Lean Provider-Side Gemini Wire Schema (avoids FSM state-limit 400 errors)
+# ---------------------------------------------------------------------------
+
+
+class GeminiRequirementOpWire(BaseModel):
+    pid: str
+    act: Literal["add", "modify", "remove"]
+    tid: Optional[str] = None
+    title: Optional[str] = None
+    desc: Optional[str] = None
+    cat: Optional[str] = None
+    prio: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = None
+    status: Optional[Literal["CONFIRMED", "UNCLEAR"]] = None
+    why: Optional[str] = None
+
+
+class GeminiDeliverableOpWire(BaseModel):
+    pid: str
+    act: Literal["add", "modify"]
+    did: Optional[str] = None
+    rid: Optional[str] = None
+    title: str
+    desc: Optional[str] = None
+    hrs: Optional[float] = None
+
+
+class GeminiBriefPatchWire(BaseModel):
+    pid: str
+    sec: BriefPatchSection
+    op: BriefPatchOperation
+    match: Optional[str] = None
+    text: Optional[str] = None
+    items: List[str] = Field(default_factory=list)
+
+
+class GeminiSuggestedDecisionWire(BaseModel):
+    pid: str
+    title: str
+    cat: Optional[str] = None
+    impact: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    why: str
+    q: Optional[str] = None
+    rids: List[str] = Field(default_factory=list)
+
+
+class GeminiFlagWire(BaseModel):
+    pid: str
+    kind: Literal["ambiguity", "contradiction"]
+    summary: str
+    rids: List[str] = Field(default_factory=list)
+    q: Optional[str] = None
+
+
+class GeminiDeltaWireOutput(BaseModel):
+    req_ops: List[GeminiRequirementOpWire] = Field(default_factory=list)
+    del_ops: List[GeminiDeliverableOpWire] = Field(default_factory=list)
+    brief_ops: List[GeminiBriefPatchWire] = Field(default_factory=list)
+    decisions: List[GeminiSuggestedDecisionWire] = Field(default_factory=list)
+    flags: List[GeminiFlagWire] = Field(default_factory=list)
+    summary: str
+
+
+_VALID_REQUIREMENT_CATEGORIES = frozenset(get_args(RequirementCategory))
+
+
+def _normalize_requirement_category(raw: Optional[str]) -> Optional[RequirementCategory]:
+    if raw is None:
+        return None
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in _VALID_REQUIREMENT_CATEGORIES:
+        return cleaned  # type: ignore[return-value]
+    return "other"
+
+
+def convert_wire_delta_to_canonical(
+    wire: GeminiDeltaWireOutput,
+) -> LLMFeedbackRevisionDeltaOutput:
+    """Map compact Gemini wire output into the strictly bounded canonical delta model."""
+    return LLMFeedbackRevisionDeltaOutput.model_validate(
+        {
+            "requirement_ops": [
+                {
+                    "source_proposal_id": op.pid.strip(),
+                    "action": op.act,
+                    "target_requirement_id": (
+                        op.tid.strip() if isinstance(op.tid, str) and op.tid.strip() else None
+                    ),
+                    "title": op.title,
+                    "description": op.desc,
+                    "category": _normalize_requirement_category(op.cat),
+                    "priority": op.prio,
+                    "proposed_status": op.status,
+                    "rationale": (op.why or "").strip()[:1000],
+                }
+                for op in wire.req_ops
+            ],
+            "deliverable_ops": [
+                {
+                    "source_proposal_id": op.pid.strip(),
+                    "action": op.act,
+                    "target_deliverable_id": (
+                        op.did.strip() if isinstance(op.did, str) and op.did.strip() else None
+                    ),
+                    "source_requirement_id": (
+                        op.rid.strip() if isinstance(op.rid, str) and op.rid.strip() else None
+                    ),
+                    "title": op.title.strip(),
+                    "description": (op.desc or "").strip()[:2000],
+                    "estimated_hours": op.hrs,
+                }
+                for op in wire.del_ops
+            ],
+            "brief_section_patches": [
+                {
+                    "source_proposal_id": patch.pid.strip(),
+                    "section": patch.sec,
+                    "operation": patch.op,
+                    "match_text": patch.match,
+                    "overview_text": patch.text,
+                    "items": patch.items,
+                }
+                for patch in wire.brief_ops
+            ],
+            "suggested_decisions": [
+                {
+                    "source_proposal_id": dec.pid.strip(),
+                    "title": dec.title.strip(),
+                    "category": (dec.cat or "Scope").strip()[:80] or "Scope",
+                    "impact": dec.impact,
+                    "why_it_matters": dec.why.strip(),
+                    "clarification_question": (dec.q or "").strip()[:1000],
+                    "linked_requirement_ids": dec.rids,
+                }
+                for dec in wire.decisions
+            ],
+            "ambiguity_and_conflict_flags": [
+                {
+                    "source_proposal_id": flag.pid.strip(),
+                    "kind": flag.kind,
+                    "summary": flag.summary.strip(),
+                    "related_requirement_ids": flag.rids,
+                    "suggested_question": (flag.q or "").strip()[:1000],
+                }
+                for flag in wire.flags
+            ],
+            "revision_summary": wire.summary.strip(),
+        }
+    )
 
 
 class FeedbackDraftGenerateRequest(BaseModel):

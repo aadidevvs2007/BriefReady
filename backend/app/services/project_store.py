@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import json
+import math
+import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Union
 import uuid
 
 import httpx
@@ -426,22 +429,120 @@ def _derive_metadata(state: PersistedProjectStatePayload, explicit_name: Optiona
     }
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+_PG_JSON_ESCAPES: Dict[str, str] = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def _escape_pg_json_string(value: str) -> str:
+    """Escape a JSON string identically to PostgreSQL `escape_json` / `jsonb::text`."""
+    out: List[str] = ['"']
+    for ch in value:
+        mapped = _PG_JSON_ESCAPES.get(ch)
+        if mapped is not None:
+            out.append(mapped)
+        elif ord(ch) < 0x20:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _format_pg_jsonb_number(value: Union[int, float, Decimal]) -> str:
+    """Format a JSON number identically to PostgreSQL `numeric_out` / `jsonb::text`."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite float values are invalid in canonical JSONB.")
+        dec = Decimal(str(value))
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Non-finite Decimal values are invalid in canonical JSONB.")
+        dec = value
+    else:
+        raise TypeError(f"Unsupported canonical numeric type: {type(value)!r}")
+
+    # Normalize negative zero (-0 / -0.0) while preserving decimal scale
+    normalized = +dec if dec == 0 else dec
+    rendered = str(normalized)
+    if "e" in rendered.lower():
+        rendered = format(normalized, "f")
+    return rendered
+
+
+def _pg_jsonb_key_sort_key(item: Tuple[str, Any]) -> Tuple[int, bytes]:
+    """Match PostgreSQL JSONB object key ordering: UTF-8 byte length ASC, then UTF-8 bytes ASC."""
+    encoded_key = str(item[0]).encode("utf-8")
+    return (len(encoded_key), encoded_key)
+
+
+def _serialize_pg_jsonb_canonical(value: Any) -> str:
+    """Serialize Python JSON data identically to PostgreSQL `jsonb::text`.
+
+    Both Python and PostgreSQL `public.compute_project_state_hash` produce the same
+    canonical UTF-8 byte stream: UTF-8 length-first key order, `": "` and `", "` separators,
+    preserved array order, raw UTF-8 strings with PostgreSQL control-char escaping, and
+    exact PostgreSQL numeric formatting.
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float, Decimal)):
+        return _format_pg_jsonb_number(value)
+    if isinstance(value, str):
+        return _escape_pg_json_string(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_serialize_pg_jsonb_canonical(item) for item in value) + "]"
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=_pg_jsonb_key_sort_key)
+        return (
+            "{"
+            + ", ".join(
+                f"{_escape_pg_json_string(str(key))}: {_serialize_pg_jsonb_canonical(val)}"
+                for key, val in items
+            )
+            + "}"
+        )
+    raise TypeError(f"Unsupported type for canonical JSONB hashing: {type(value)!r}")
+
+
 def _compute_canonical_state_hash(
     schema_version: int, state: Dict[str, Any]
 ) -> str:
-    """Compute canonical SHA-256 hex digest for in-memory parity tests.
-
-    PostgreSQL `public.compute_project_state_hash` remains sole authority for Supabase rows.
-    """
+    """Compute canonical SHA-256 hex digest matching PostgreSQL `public.compute_project_state_hash`."""
     envelope = {
         "hash_format_version": 1,
-        "schema_version": schema_version,
-        "state": state,
+        "schema_version": int(schema_version),
+        "state": state if state is not None else {},
     }
-    encoded = json.dumps(
-        envelope, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-    ).encode("utf-8")
+    encoded = _serialize_pg_jsonb_canonical(envelope).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _parse_json_with_exact_numbers(resp: httpx.Response) -> Tuple[Any, Any]:
+    """Decode PostgREST JSON alongside a numeric-exact copy preserving decimal scale (`parse_float=Decimal`)."""
+    standard = resp.json()
+    raw_bytes = getattr(resp, "content", None)
+    if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
+        try:
+            exact = json.loads(raw_bytes.decode("utf-8"), parse_float=Decimal)
+            return standard, exact
+        except Exception:
+            pass
+    return standard, standard
 
 
 def _parse_rpc_error_detail(resp: httpx.Response) -> tuple[str, str]:
@@ -513,7 +614,11 @@ def _row_to_revision_summary(row: Dict[str, Any]) -> ProjectRevisionSummary:
     )
 
 
-def _row_to_revision_record(row: Dict[str, Any]) -> ProjectRevisionRecord:
+def _row_to_revision_record(
+    row: Dict[str, Any],
+    *,
+    raw_row: Optional[Dict[str, Any]] = None,
+) -> ProjectRevisionRecord:
     summary = _row_to_revision_summary(row)
     state_obj = PersistedProjectStatePayload.model_validate(row["snapshot_state"])
     raw_base_state = row.get("base_snapshot_state")
@@ -522,16 +627,16 @@ def _row_to_revision_record(row: Dict[str, Any]) -> ProjectRevisionRecord:
         if isinstance(raw_base_state, dict)
         else None
     )
-    raw_base_meta = row.get("base_project_metadata")
+    raw_meta = row.get("base_project_metadata")
     base_meta_obj = (
-        BaselineProjectMetadata.model_validate(raw_base_meta)
-        if isinstance(raw_base_meta, dict)
+        BaselineProjectMetadata.model_validate(raw_meta)
+        if isinstance(raw_meta, dict)
         else None
     )
     raw_review_meta = row.get("review_metadata")
     review_meta_dict = raw_review_meta if isinstance(raw_review_meta, dict) else {}
     raw_base_schema = row.get("base_snapshot_schema_version")
-    return ProjectRevisionRecord(
+    record = ProjectRevisionRecord(
         **summary.model_dump(),
         snapshot_state=state_obj,
         base_snapshot_schema_version=(
@@ -541,6 +646,16 @@ def _row_to_revision_record(row: Dict[str, Any]) -> ProjectRevisionRecord:
         base_project_metadata=base_meta_obj,
         review_metadata=review_meta_dict,
     )
+    exact_source = raw_row if isinstance(raw_row, dict) else row
+    exact_snapshot = exact_source.get("snapshot_state")
+    exact_base_snapshot = exact_source.get("base_snapshot_state")
+    record._raw_snapshot_state = (
+        exact_snapshot if isinstance(exact_snapshot, dict) else None
+    )
+    record._raw_base_snapshot_state = (
+        exact_base_snapshot if isinstance(exact_base_snapshot, dict) else None
+    )
+    return record
 
 
 def _baseline_meta_from_project_dict(
@@ -585,11 +700,25 @@ def _build_revision_compare_response(
     baseline_state: Optional[PersistedProjectStatePayload] = None
     baseline_meta: Optional[BaselineProjectMetadata] = None
 
-    if revision.base_snapshot_state is not None:
-        base_schema = int(revision.base_snapshot_schema_version or 1)
-        computed_base_hash = _compute_canonical_state_hash(
-            base_schema, revision.base_snapshot_state.model_dump(mode="json")
+    base_hash_valid = bool(_SHA256_HEX_RE.match(revision.base_state_hash or ""))
+
+    if not base_hash_valid:
+        baseline_unavailable_reason = (
+            "Revision base_state_hash is missing or malformed."
         )
+    elif revision.base_snapshot_state is not None:
+        base_schema = int(revision.base_snapshot_schema_version or 1)
+        raw_base_for_hash = (
+            revision._raw_base_snapshot_state
+            if isinstance(revision._raw_base_snapshot_state, dict)
+            else revision.base_snapshot_state.model_dump(mode="json")
+        )
+        try:
+            computed_base_hash = _compute_canonical_state_hash(
+                base_schema, raw_base_for_hash
+            )
+        except (TypeError, ValueError):
+            computed_base_hash = ""
         if computed_base_hash == revision.base_state_hash:
             baseline_available = True
             baseline_exact = True
@@ -614,10 +743,18 @@ def _build_revision_compare_response(
                 "Stored baseline snapshot failed canonical hash verification against base_state_hash."
             )
     elif parent_revision is not None:
-        parent_hash = _compute_canonical_state_hash(
-            int(parent_revision.snapshot_schema_version),
-            parent_revision.snapshot_state.model_dump(mode="json"),
+        raw_parent_for_hash = (
+            parent_revision._raw_snapshot_state
+            if isinstance(parent_revision._raw_snapshot_state, dict)
+            else parent_revision.snapshot_state.model_dump(mode="json")
         )
+        try:
+            parent_hash = _compute_canonical_state_hash(
+                int(parent_revision.snapshot_schema_version),
+                raw_parent_for_hash,
+            )
+        except (TypeError, ValueError):
+            parent_hash = ""
         if parent_hash == revision.base_state_hash:
             baseline_available = True
             baseline_exact = True
@@ -2016,7 +2153,9 @@ class SupabaseProjectStore(BaseProjectStore):
                 if resp.status_code in (401, 403):
                     raise ProjectForbiddenError("Permission denied reading project revision.")
                 resp.raise_for_status()
-                rows = resp.json() or []
+                parsed_rows, exact_rows = _parse_json_with_exact_numbers(resp)
+                rows = parsed_rows or []
+                raw_rows = exact_rows if isinstance(exact_rows, list) else []
         except (ProjectForbiddenError, ProjectNotFoundError, FeatureMigrationPendingError):
             raise
         except Exception as exc:
@@ -2026,9 +2165,10 @@ class SupabaseProjectStore(BaseProjectStore):
         if not rows:
             raise RevisionNotFoundError(f"Revision '{revision_id}' was not found.")
         row = rows[0]
+        raw_row = raw_rows[0] if raw_rows and isinstance(raw_rows[0], dict) else row
         if str(row.get("owner_id")) != user.user_id:
             raise ProjectForbiddenError("You do not have access to this revision.")
-        return _row_to_revision_record(row)
+        return _row_to_revision_record(row, raw_row=raw_row)
 
     def create_manual_checkpoint(
         self,
@@ -2583,6 +2723,31 @@ class SupabaseProjectStore(BaseProjectStore):
         proposal_id: str,
         payload: FeedbackProposalTriageRequest,
     ) -> FeedbackProposalRecord:
+        is_edited = payload.status == "edited"
+        p_edited_title = payload.edited_title if is_edited else None
+        p_edited_description = (
+            payload.edited_description
+            if is_edited and "edited_description" in payload.model_fields_set
+            else None
+        )
+        p_confirmation_note: Optional[str] = None
+        if "confirmation_note" in payload.model_fields_set:
+            if is_edited and payload.confirmation_note is not None:
+                p_confirmation_note = payload.confirmation_note
+            elif not is_edited and payload.confirmation_note:
+                p_confirmation_note = payload.confirmation_note
+
+        p_linked_decision_id: Optional[str] = None
+        if "linked_decision_id" in payload.model_fields_set:
+            if is_edited:
+                p_linked_decision_id = (
+                    payload.linked_decision_id
+                    if payload.linked_decision_id is not None
+                    else ""
+                )
+            elif payload.linked_decision_id is not None:
+                p_linked_decision_id = payload.linked_decision_id
+
         data = self._invoke_owner_rpc(
             user,
             "triage_feedback_proposal",
@@ -2590,10 +2755,10 @@ class SupabaseProjectStore(BaseProjectStore):
                 "p_project_id": project_id,
                 "p_proposal_id": proposal_id,
                 "p_status": payload.status,
-                "p_edited_title": payload.edited_title,
-                "p_edited_description": payload.edited_description,
-                "p_confirmation_note": payload.confirmation_note,
-                "p_linked_decision_id": payload.linked_decision_id,
+                "p_edited_title": p_edited_title,
+                "p_edited_description": p_edited_description,
+                "p_confirmation_note": p_confirmation_note,
+                "p_linked_decision_id": p_linked_decision_id,
             },
             project_id=project_id,
             default_msg="Unable to update feedback proposal decision.",
@@ -4223,12 +4388,26 @@ class InMemoryProjectStore(BaseProjectStore):
             prop["owner_status"] = payload.status
             if payload.status == "edited":
                 prop["owner_edited_title"] = (payload.edited_title or "").strip()[:300]
-                prop["owner_edited_description"] = payload.edited_description
+                if "edited_description" in payload.model_fields_set:
+                    prop["owner_edited_description"] = payload.edited_description
+                if (
+                    "confirmation_note" in payload.model_fields_set
+                    and payload.confirmation_note is not None
+                ):
+                    prop["owner_confirmation_note"] = payload.confirmation_note
+                if "linked_decision_id" in payload.model_fields_set:
+                    prop["linked_decision_id"] = payload.linked_decision_id
             else:
-                prop["owner_edited_title"] = None
-                prop["owner_edited_description"] = None
-            prop["owner_confirmation_note"] = payload.confirmation_note
-            prop["linked_decision_id"] = payload.linked_decision_id
+                if (
+                    "confirmation_note" in payload.model_fields_set
+                    and payload.confirmation_note
+                ):
+                    prop["owner_confirmation_note"] = payload.confirmation_note
+                if (
+                    "linked_decision_id" in payload.model_fields_set
+                    and payload.linked_decision_id is not None
+                ):
+                    prop["linked_decision_id"] = payload.linked_decision_id
             prop["updated_at"] = now_iso
             resp_by_id = {
                 r["id"]: r

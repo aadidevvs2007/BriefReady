@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { computeRevisionDiff } from "@/lib/revisionDiff";
+import {
+  computeDiffFromComparePayload,
+  computeRevisionDiff,
+} from "@/lib/revisionDiff";
 import type {
   AnalysisResponse,
   FeedbackProposalRecord,
@@ -517,5 +520,99 @@ describe("computeRevisionDiff deterministic engine", () => {
     expect(diff.requirements.added).toEqual([]);
     expect(diff.briefSections).toEqual([]);
     expect(diff.readiness).toBeNull();
+  });
+
+  it("preserves owner_edited_title and owner_edited_description in provenance when owner_status is accepted after editing", () => {
+    const base = makeBaseState();
+    const draft = makeBaseState();
+    const editedThenAccepted: FeedbackProposalRecord = {
+      ...APPLIED_PROP,
+      owner_status: "accepted",
+      owner_edited_title: "Clarify Razorpay preference before gateway selection",
+      owner_edited_description:
+        "The client prefers Razorpay for online payments. Treat this as a stated preference, not a final gateway selection.",
+    };
+    draft.analysis.requirements[0].description =
+      "The client prefers Razorpay for online payments. Treat this as a stated preference, not a final gateway selection.";
+    draft.analysis.requirements[0].feedback_provenance = {
+      batch_id: "fbat_1",
+      proposal_id: editedThenAccepted.id,
+      source_response_id: "crr_1",
+      source_review_link_id: "crl_1",
+      source_snapshot_hash: "a".repeat(64),
+      verbatim_quote: editedThenAccepted.verbatim_quote,
+      quote_verified: true,
+      owner_status: "accepted",
+      feedback_updated_at: "2026-12-13T10:05:00Z",
+    };
+
+    const diff = computeDiffFromComparePayload({
+      project_id: "proj-diff-1",
+      current_revision_id: "rev_1",
+      current_project_version: 1,
+      current_state_hash: "a".repeat(64),
+      revision: {
+        id: "rev_diff_edited_accepted",
+        project_id: "proj-diff-1",
+        owner_id: "user-1",
+        revision_number: 2,
+        revision_kind: "feedback_rerun",
+        status: "draft",
+        label: "Draft",
+        snapshot_project_name: "Portal",
+        snapshot_project_type: "Web App",
+        snapshot_snippet: "",
+        snapshot_readiness_score: 80,
+        snapshot_readiness_classification: "Ready for Estimation",
+        snapshot_unresolved_decisions: 0,
+        snapshot_total_decisions: 1,
+        parent_revision_id: "rev_1",
+        restored_from_revision_id: null,
+        base_project_version: 1,
+        base_state_hash: "a".repeat(64),
+        snapshot_schema_version: 1,
+        snapshot_hash: "b".repeat(64),
+        created_at: "2026-12-13T10:00:00Z",
+        approved_at: null,
+        approved_by: null,
+        discarded_at: null,
+        discarded_by: null,
+        snapshot_state: draft,
+        base_snapshot_state: base,
+        base_snapshot_schema_version: 1,
+        review_metadata: {
+          applied_proposal_ids: [editedThenAccepted.id],
+          skipped_proposals: [],
+          skipped_operations: [],
+        },
+      },
+      baseline_available: true,
+      baseline_exact: true,
+      baseline_source: "revision_baseline",
+      baseline_unavailable_reason: null,
+      baseline_state: base,
+      baseline_project_metadata: null,
+      review_metadata: {
+        applied_proposal_ids: [editedThenAccepted.id],
+        skipped_proposals: [],
+        skipped_operations: [],
+      },
+      applied_lineage_proposal_ids: [editedThenAccepted.id],
+      applied_proposals: [editedThenAccepted],
+      skipped_proposals: [],
+      source_responses: [SOURCE_RESP],
+      review_links: [],
+      is_stale_draft: false,
+      stale_reasons: [],
+      lineage_mismatch_warning: null,
+    });
+
+    expect(diff.proposals.applied).toHaveLength(1);
+    expect(diff.proposals.applied[0].effectiveTitle).toBe(
+      "Clarify Razorpay preference before gateway selection"
+    );
+    expect(diff.proposals.applied[0].effectiveDescription).toBe(
+      "The client prefers Razorpay for online payments. Treat this as a stated preference, not a final gateway selection."
+    );
   });
 });

@@ -292,13 +292,19 @@ describe("ClientFeedbackIntelligencePanel", () => {
         const propId = patchMatch[1];
         const existing = proposalState.get(propId)!;
         const body = JSON.parse(String(init?.body || "{}"));
+        const isEdited = body.status === "edited";
         const updated: FeedbackProposalRecord = {
           ...existing,
           owner_status: body.status,
-          owner_edited_title: body.status === "edited" ? body.edited_title : null,
-          owner_edited_description:
-            body.status === "edited" ? body.edited_description : null,
-          owner_confirmation_note: body.confirmation_note ?? "",
+          owner_edited_title: isEdited
+            ? body.edited_title
+            : existing.owner_edited_title,
+          owner_edited_description: isEdited
+            ? body.edited_description
+            : existing.owner_edited_description,
+          owner_confirmation_note: isEdited
+            ? (body.confirmation_note ?? existing.owner_confirmation_note)
+            : (body.confirmation_note || existing.owner_confirmation_note),
         };
         proposalState.set(propId, updated);
         return new Response(JSON.stringify({ proposal: updated }), { status: 200 });
@@ -375,5 +381,247 @@ describe("ClientFeedbackIntelligencePanel", () => {
       expect(screen.getByTestId("feedback-proposal-fprop_old")).toBeInTheDocument();
     });
     expect(analyzeCalls).toBe(1);
+  });
+
+  it("preserves edited title, description, and owner note across Save Edit -> Accept, refresh/re-login, reject after edit, accept without editing, and stale UI state", async () => {
+    const originalDesc =
+      "Integrate Razorpay as the specific payment gateway for online payments.";
+    const editedDesc =
+      "The client prefers Razorpay for online payments. Treat this as a stated preference, not a final gateway selection. Confirm the gateway selection and merchant account onboarding before implementation.";
+    const editedTitle = "Clarify Razorpay preference before gateway selection";
+    const ownerNote = "Confirm merchant onboarding before implementation.";
+
+    const razorpayProp = makeProposal({
+      id: "fprop_razorpay",
+      proposed_title: "Integrate Razorpay",
+      proposed_description: originalDesc,
+      verbatim_quote: "add multi-currency invoicing",
+      owner_status: "pending",
+    });
+    const plainProp = makeProposal({
+      id: "fprop_plain",
+      proposed_title: "Keep existing charts",
+      proposed_description: "Leave dashboard chart layout as-is.",
+      verbatim_quote: "add multi-currency invoicing",
+      owner_status: "pending",
+    });
+
+    const serverProps = new Map<string, FeedbackProposalRecord>([
+      [razorpayProp.id, razorpayProp],
+      [plainProp.id, plainProp],
+    ]);
+    const capturedPatchBodies: Array<{ id: string; body: Record<string, unknown> }> = [];
+
+    const batchSummary: FeedbackBatchSummary = {
+      id: "fbat_1",
+      project_id: PROJECT_ID,
+      owner_id: "11111111-1111-4111-8111-111111111111",
+      base_revision_id: "rev_1",
+      base_project_version: 1,
+      base_state_hash: BASE_HASH,
+      model_name: "gemini-3.5-flash-lite",
+      usage_metadata: null,
+      status: "completed",
+      response_ids: ["crr_1"],
+      proposal_count: 2,
+      verified_count: 2,
+      pending_count: 2,
+      accepted_count: 0,
+      edited_count: 0,
+      rejected_count: 0,
+      created_at: "2026-12-13T10:10:00Z",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith(`/api/projects/${PROJECT_ID}/feedback/batches`) && method === "GET") {
+        const list = Array.from(serverProps.values());
+        return new Response(
+          JSON.stringify({
+            project_id: PROJECT_ID,
+            batches: [
+              {
+                ...batchSummary,
+                pending_count: list.filter((p) => p.owner_status === "pending").length,
+                accepted_count: list.filter((p) => p.owner_status === "accepted").length,
+                edited_count: list.filter((p) => p.owner_status === "edited").length,
+                rejected_count: list.filter((p) => p.owner_status === "rejected").length,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(`/api/projects/${PROJECT_ID}/feedback/batches/fbat_1`) && method === "GET") {
+        const list = Array.from(serverProps.values());
+        return new Response(
+          JSON.stringify({
+            batch: {
+              ...batchSummary,
+              pending_count: list.filter((p) => p.owner_status === "pending").length,
+              accepted_count: list.filter((p) => p.owner_status === "accepted").length,
+              edited_count: list.filter((p) => p.owner_status === "edited").length,
+              rejected_count: list.filter((p) => p.owner_status === "rejected").length,
+            },
+            source_responses: [],
+            proposals: list,
+          }),
+          { status: 200 }
+        );
+      }
+      const patchMatch = url.match(/\/feedback\/proposals\/([^/]+)$/);
+      if (patchMatch && method === "PATCH") {
+        const propId = patchMatch[1];
+        const existing = serverProps.get(propId)!;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        capturedPatchBodies.push({ id: propId, body });
+        const isEdited = body.status === "edited";
+        const updated: FeedbackProposalRecord = {
+          ...existing,
+          owner_status: body.status as FeedbackProposalRecord["owner_status"],
+          owner_edited_title: isEdited
+            ? (body.edited_title as string)
+            : existing.owner_edited_title,
+          owner_edited_description: isEdited
+            ? (body.edited_description as string)
+            : existing.owner_edited_description,
+          owner_confirmation_note:
+            typeof body.confirmation_note === "string" &&
+            (isEdited || body.confirmation_note.length > 0)
+              ? body.confirmation_note
+              : existing.owner_confirmation_note,
+        };
+        serverProps.set(propId, updated);
+        return new Response(JSON.stringify({ proposal: updated }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const { unmount } = render(
+      <ClientFeedbackIntelligencePanel
+        projectId={PROJECT_ID}
+        accessToken="jwt-alice-1"
+        isBackendReady={true}
+        turnstileEnabled={false}
+        reviewLinks={makeReviewLinks()}
+        loadingLinks={false}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("feedback-proposal-fprop_razorpay")).toBeInTheDocument();
+    });
+
+    // 1. Edit & Save
+    fireEvent.click(screen.getByTestId("edit-proposal-fprop_razorpay"));
+    fireEvent.change(screen.getByTestId("edit-proposal-title-fprop_razorpay"), {
+      target: { value: editedTitle },
+    });
+    fireEvent.change(screen.getByTestId("edit-proposal-desc-fprop_razorpay"), {
+      target: { value: editedDesc },
+    });
+    const noteInput = screen
+      .getByTestId("edit-proposal-form-fprop_razorpay")
+      .querySelector('input[placeholder*="confirmation note"]') as HTMLInputElement;
+    fireEvent.change(noteInput, { target: { value: ownerNote } });
+    fireEvent.click(screen.getByTestId("save-edit-proposal-fprop_razorpay"));
+
+    await waitFor(() => {
+      const card = screen.getByTestId("feedback-proposal-fprop_razorpay");
+      expect(card).toHaveTextContent(editedTitle);
+      expect(card).toHaveTextContent(editedDesc);
+      expect(card).toHaveTextContent(ownerNote);
+    });
+
+    // 2. Simulate page refresh / re-login between Save Edit and Accept
+    unmount();
+    const { unmount: unmountAfterRefresh } = render(
+      <ClientFeedbackIntelligencePanel
+        projectId={PROJECT_ID}
+        accessToken="jwt-alice-relogin"
+        isBackendReady={true}
+        turnstileEnabled={false}
+        reviewLinks={makeReviewLinks()}
+        loadingLinks={false}
+      />
+    );
+
+    await waitFor(() => {
+      const card = screen.getByTestId("feedback-proposal-fprop_razorpay");
+      expect(card).toHaveTextContent(editedDesc);
+      expect(card).toHaveTextContent(ownerNote);
+    });
+
+    // 3. Click Accept after Save Edit (and after refresh) -> must send status-only payload & preserve edited description!
+    fireEvent.click(screen.getByTestId("accept-proposal-fprop_razorpay"));
+    await waitFor(() => {
+      const card = screen.getByTestId("feedback-proposal-fprop_razorpay");
+      expect(card).toHaveTextContent(/Accepted/i);
+      expect(card).toHaveTextContent(editedTitle);
+      expect(card).toHaveTextContent(editedDesc);
+      expect(card).toHaveTextContent(ownerNote);
+      expect(card).not.toHaveTextContent(originalDesc);
+    });
+    const acceptPayload = capturedPatchBodies.find(
+      (entry) => entry.id === "fprop_razorpay" && entry.body.status === "accepted"
+    );
+    expect(acceptPayload?.body).toEqual({ status: "accepted" });
+
+    // 4. Refresh / re-login again after Accept -> still shows Accepted with edited description
+    unmountAfterRefresh();
+    const { unmount: unmountThird } = render(
+      <ClientFeedbackIntelligencePanel
+        projectId={PROJECT_ID}
+        accessToken="jwt-alice-relogin-2"
+        isBackendReady={true}
+        turnstileEnabled={false}
+        reviewLinks={makeReviewLinks()}
+        loadingLinks={false}
+      />
+    );
+    await waitFor(() => {
+      const card = screen.getByTestId("feedback-proposal-fprop_razorpay");
+      expect(card).toHaveTextContent(/Accepted/i);
+      expect(card).toHaveTextContent(editedDesc);
+      expect(card).not.toHaveTextContent(originalDesc);
+    });
+
+    // 5. Accept without editing keeps original proposed description
+    fireEvent.click(screen.getByTestId("accept-proposal-fprop_plain"));
+    await waitFor(() => {
+      const plainCard = screen.getByTestId("feedback-proposal-fprop_plain");
+      expect(plainCard).toHaveTextContent(/Accepted/i);
+      expect(plainCard).toHaveTextContent("Leave dashboard chart layout as-is.");
+    });
+
+    // 6. Reject after editing updates status to Rejected & excludes from eligible draft count, while keeping edited wording
+    fireEvent.click(screen.getByTestId("reject-proposal-fprop_razorpay"));
+    await waitFor(() => {
+      const card = screen.getByTestId("feedback-proposal-fprop_razorpay");
+      expect(card).toHaveTextContent(/Rejected/i);
+      expect(card).toHaveTextContent(editedDesc);
+      expect(screen.getByTestId("feedback-draft-generation-section")).toHaveTextContent(
+        /1 eligible proposal/i
+      );
+    });
+
+    // 7. Concurrent / stale UI state: another tab updated fprop_plain on server; stale tab clicks Accept -> hydrates latest edited wording from server!
+    serverProps.set("fprop_plain", {
+      ...serverProps.get("fprop_plain")!,
+      owner_status: "edited",
+      owner_edited_title: "Updated in another tab",
+      owner_edited_description: "Concurrent server edit preserved on accept.",
+      owner_confirmation_note: "Saved in tab 2",
+    });
+    fireEvent.click(screen.getByTestId("accept-proposal-fprop_plain"));
+    await waitFor(() => {
+      const plainCard = screen.getByTestId("feedback-proposal-fprop_plain");
+      expect(plainCard).toHaveTextContent("Updated in another tab");
+      expect(plainCard).toHaveTextContent("Concurrent server edit preserved on accept.");
+      expect(plainCard).toHaveTextContent("Saved in tab 2");
+    });
+
+    unmountThird();
   });
 });

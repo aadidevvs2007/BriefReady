@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from app.schemas.analysis import (
     AnalysisResponse,
@@ -274,6 +274,8 @@ class ProjectRevisionRecord(ProjectRevisionSummary):
     base_snapshot_state: Optional[PersistedProjectStatePayload] = None
     base_project_metadata: Optional[BaselineProjectMetadata] = None
     review_metadata: Dict[str, Any] = Field(default_factory=dict)
+    _raw_snapshot_state: Optional[Dict[str, Any]] = PrivateAttr(default=None)
+    _raw_base_snapshot_state: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
 
 class ProjectRevisionListResponse(BaseModel):

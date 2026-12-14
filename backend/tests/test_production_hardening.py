@@ -457,7 +457,7 @@ def test_offline_deployment_preflight_passes_repo_and_flags_missing_or_overload_
     res_ok = run_offline_repo_preflight(real_migrations)
     assert res_ok.passed is True
     assert res_ok.simulation_only is True
-    assert res_ok.checks["migration_sequence_001_to_012"] is True
+    assert res_ok.checks["migration_sequence_001_to_013"] is True
     assert res_ok.checks["exact_rpc_signatures_and_arg_counts"] is True
     assert res_ok.checks["obsolete_overloads_explicitly_dropped"] is True
     assert res_ok.checks["rls_and_force_rls_declared"] is True
@@ -465,7 +465,7 @@ def test_offline_deployment_preflight_passes_repo_and_flags_missing_or_overload_
     # Removing overload DROP FUNCTION from 011 must fail preflight
     copied = tmp_path / "migrations"
     shutil.copytree(real_migrations, copied)
-    mig_011 = copied / EXPECTED_MIGRATIONS[-2]
+    mig_011 = copied / "011_phase4_draft_baseline_and_review_metadata.sql"
     mig_011.write_text(
         mig_011.read_text(encoding="utf-8").replace(
             "drop function if exists public.create_feedback_revision_draft(",
