@@ -56,7 +56,7 @@ CHAPTER_SPECS: List[ChapterSpec] = [
             {
                 "id": "c1_1",
                 "scene": "intro_landing",
-                "text": "Welcome to BriefReady version three. BriefReady turns messy, informal client requests into verified requirements, governed decisions, and auditable project briefs.",
+                "text": "Welcome to BriefReady. In this walkthrough, we'll explore how to turn project requests into clear, structured and actionable project briefs.",
             },
             {
                 "id": "c1_2",
