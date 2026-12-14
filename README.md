@@ -1,10 +1,11 @@
 # BriefReady — Evidence-Grounded Client Scoping & Feedback Intelligence Platform
 
-**Release Status:** Release Candidate (`v0.2.x` on `rc/feedback-and-tutorial`)
+**Version:** `0.2.0` (`main` · Deployed Live on [Vercel](https://brief-ready-indol.vercel.app) & [Render Oregon](https://briefready-j8gb.onrender.com))<br />
+**Round 3 Documentation:** [`BriefReady_Round3_Final_Product_Documentation.pdf`](docs/submission/BriefReady_Round3_Final_Product_Documentation.pdf) · [`Markdown Edition`](docs/submission/BriefReady_Round3_Final_Product_Documentation.md)
 
 BriefReady helps software agencies, freelancers, and product leads turn ambiguous, unstructured client requests into **verbatim-evidence-backed requirements, governed scope decisions, deterministic readiness scores, client-reviewable snapshots, and audit-safe brief revisions**—with strict human confirmation gates at every boundary.
 
-![BriefReady Tutorial v3 Overview](frontend/public/tutorial/thumbnail.png)
+![BriefReady Intelligence Dashboard & Evidence Verification](docs/submission/screenshots/03_dashboard_evidence.png)
 
 ---
 
@@ -109,30 +110,51 @@ For full subsystem diagrams, API contracts, and cold-start wake-up sequences, se
 
 ---
 
-## Local Windows Setup & Development
+## Local Installation & Developer Setup
 
-BriefReady separates Python (`backend/`) and Node.js (`frontend/`). On Windows PowerShell, invoke `npm.cmd` and your Conda/venv Python interpreter (e.g., `D:\project_env\python.exe`).
+BriefReady separates Python (`backend/`) and Node.js (`frontend/`). On Windows PowerShell, invoke `npm.cmd` and your Conda/venv Python interpreter (for example, `python` or `D:\project_env\python.exe`).
 
-### 1. Environment Files (Never Commit `.env`)
+### Prerequisites
 
-Copy the sanitized templates and fill in values needed for your local setup:
+- **Python** `3.12+` (`python --version`)
+- **Node.js** `20+` and `npm` (`node --version`, `npm.cmd --version`)
+- **Git** (`git --version`)
+- **Optional external accounts** (not required for offline UI exploration, demo analysis, or automated unit/DB tests):
+  - **Google Gemini API Key** (`gemini-3.5-flash-lite`) for live AI extraction and feedback proposal decomposition/draft planning
+  - **Supabase Project** (`URL`, publishable key, and server-only secret key) for cloud authentication, `FORCE RLS` storage, and client review persistence
+  - **Upstash Redis** + **Cloudflare Turnstile** for production distributed rate limiting and bot protection
+
+### 1. Clone the Repository
+
+```powershell
+git clone https://github.com/aadidevvs2007/BriefReady.git
+cd BriefReady
+```
+
+### 2. Configure Environment Files (Never Commit `.env`)
+
+Copy the sanitized templates and populate only the placeholders needed for your local environment:
 
 ```powershell
 Copy-Item backend\.env.example backend\.env
 Copy-Item frontend\.env.example frontend\.env.local
 ```
 
-> Both `.env` and `.env.local` are ignored by `.gitignore`. You can run BriefReady offline without Supabase or Gemini credentials for UI exploration, demo presets (`/api/analyze/demo`), and full automated tests.
+> Both `.env` and `.env.local` are ignored by `.gitignore` and contain zero live credentials. You can run BriefReady offline without Supabase, Redis, Turnstile, or Gemini credentials by using `APP_ENV=development` (default in `.env.example`), illustrative sample presets (`/api/analyze/demo`), and browser `localStorage` persistence.
 
-### 2. Backend Commands (`backend/`)
+### 3. Backend Setup & Startup (`backend/`)
 
 ```powershell
 cd backend
-D:\project_env\python.exe -m pip install -r requirements.txt
-D:\project_env\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### 3. Frontend Commands (`frontend/`)
+### 4. Frontend Setup & Startup (`frontend/`)
+
+Open a second terminal in the repository root:
 
 ```powershell
 cd frontend
@@ -175,8 +197,8 @@ Values are read from `backend/.env` and `frontend/.env.local` locally (or Render
 
 Apply SQL migrations from [`supabase/migrations/`](supabase/migrations) **strictly in numerical order** in Supabase SQL Editor or via your release procedure. Full setup and staged cutover instructions are documented in [`docs/supabase-setup.md`](docs/supabase-setup.md) and [`docs/deployment.md`](docs/deployment.md).
 
-> [!IMPORTANT]
-> Migrations `007`–`013` introduce the immutable revision, Client Feedback Intelligence, baseline verification, capability probe, and edit-preservation schema on the Release Candidate (`rc/feedback-and-tutorial`). **Production has not been migrated** for `013` / RC changes; always run `deployment_preflight.py` and follow a maintenance-window rollout before modifying live production schemas.
+> [!NOTE]
+> All `001`–`013` migrations have been applied to the active Production Supabase instance and verified via `/ready` (`all_capabilities_ready: true`). For fresh Supabase environments, apply `001`–`013` strictly in order and run `deployment_preflight.py --mode offline-repo` before deploying.
 
 | Migration | Phase / Purpose | Key Objects & Security Changes |
 | :--- | :--- | :--- |
@@ -217,17 +239,26 @@ Tutorial v3 covers the complete 19-topic BriefReady workflow across **12 chapter
 
 ---
 
+## Deployment Overview & Production URLs
+
+- **Live Frontend (Vercel):** `https://brief-ready-indol.vercel.app` (`Root Directory: frontend`, public `NEXT_PUBLIC_*` variables only)
+- **Active Live Backend (Render Free Web Service — Oregon):** `https://briefready-j8gb.onrender.com` (`Root Directory: backend`, `gemini-3.5-flash-lite`, `GEMINI_TIMEOUT_SECONDS=180.0`, Upstash Redis, Cloudflare Turnstile, Supabase Auth + `SUPABASE_SECRET_KEY` public-review RPC gateway)
+- **Legacy Blueprint (`render.yaml`):** Retained for historical Singapore reference only; production Oregon deployment is managed directly via Render Dashboard per [`docs/deployment.md`](docs/deployment.md).
+
+---
+
 ## Testing & Verification
 
-All verification suites run completely offline with mocked AI clients, in-memory stores, React Testing Library, and embedded PostgreSQL (`PGlite`):
+All unit, API, UI, and embedded PostgreSQL (`PGlite`) test suites run completely **offline** with mocked AI clients, in-memory stores, and React Testing Library:
 
 ```powershell
-# 1. Backend tests (109 tests) & offline migration preflight
+# 1. Backend tests (111 tests), offline migration preflight & dependency check
 cd backend
-D:\project_env\python.exe -m pytest tests -q
-D:\project_env\python.exe scripts/deployment_preflight.py --mode offline-repo
+python -m pytest tests -q
+python scripts/deployment_preflight.py --mode offline-repo
+python -m pip check
 
-# 2. Frontend typecheck, unit/UI/PGlite DB tests (100 tests / 20 files) & production build
+# 2. Frontend typecheck, unit/UI/PGlite DB tests (102 tests / 20 files) & production build
 cd ..\frontend
 npm.cmd run typecheck
 npm.cmd test -- --run
@@ -238,7 +269,21 @@ cd ..
 git diff --check
 ```
 
-Optional full-stack Playwright E2E suite (`12 tests` in [`frontend/tests/e2e/`](frontend/tests/e2e)): `cd frontend && npm.cmd run test:e2e`. See [`docs/testing.md`](docs/testing.md) for the complete module-by-module test breakdown.
+### End-to-End Playwright Suite (`14 tests`)
+
+[`frontend/playwright.config.ts`](frontend/playwright.config.ts) starts Next.js automatically on `http://localhost:3000` with Supabase disabled, while non-mocked specs in `tests/e2e/workflow.spec.ts` expect a local offline FastAPI server listening on `127.0.0.1:8000` (`APP_ENV=test`, `TURNSTILE_ENABLED=false`). Start the test backend in one terminal and run `npm.cmd run test:e2e` in `frontend/` to execute all `14` E2E specs (`7` route-mocked E2E specs pass without a local backend process). See [`docs/testing.md`](docs/testing.md) for details.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely Cause & Resolution |
+| :--- | :--- |
+| **"Waking API..." banner stays visible locally** | Ensure FastAPI is running on `http://127.0.0.1:8000` and `frontend/.env.local` sets `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`. |
+| **PowerShell blocks `npm` (`running scripts is disabled`)** | Invoke `npm.cmd` instead of `npm`, or use Command Prompt (`cmd`). |
+| **`POST /api/analyze` blocked in UI** | Check privacy disclosure checkbox and confirm `BackendConnectionStatus` shows `API Connected` + `Gemini Ready` (for live AI). Use **Run Illustrative Sample Demo** when `GEMINI_API_KEY` is unset locally. |
+| **Playwright E2E tests fail with `ERR_CONNECTION_REFUSED`** | Start the local offline backend (`APP_ENV=test`, `TURNSTILE_ENABLED=false`, `uvicorn app.main:app --port 8000`) before running `npm.cmd run test:e2e`. |
+| **Production schema capability `503 FEATURE_MIGRATION_PENDING`** | Apply pending SQL migrations in `001`–`013` order and run `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor. |
 
 ---
 
