@@ -150,7 +150,7 @@ If Vercel must temporarily roll back to the older frontend build **after** Phase
 
 ---
 
-## Step 7 — Client Feedback Intelligence (`007`–`012`) Controlled Rollout & Recovery
+## Step 7 — Client Feedback Intelligence (`007`–`013`) Controlled Rollout & Recovery
 
 Because the previous `main` backend sends `"schema_version"` in autosave `PATCH /projects` payloads while Migration `007` restricts `authenticated` column `UPDATE` privileges (and revokes `schema_version` update grants), running `007` while old `main` backend containers are serving live traffic will cause `403` autosave errors. Use the controlled maintenance-window rollout below.
 
@@ -172,13 +172,14 @@ Because the previous `main` backend sends `"schema_version"` in autosave `PATCH 
 1. **Enable frontend maintenance build & backend maintenance flag:**
    - Enable `NEXT_PUBLIC_MAINTENANCE_MODE=true` on Vercel (or deploy maintenance page) so users see the scheduled maintenance screen cleanly.
    - Set `BRIEFREADY_MAINTENANCE_MODE=true` on Render Oregon and wait for deployment/restart so all `/api/*` traffic returns HTTP `503 MAINTENANCE_MODE` before touching schema, while `GET /health` returns `200` (`maintenance_mode: true`).
-2. **Apply Supabase Migrations `007` → `012` sequentially as `postgres`:**
+2. **Apply Supabase Migrations `007` → `013` sequentially as `postgres`:**
    - `007_immutable_project_revisions.sql`
    - `008_enforce_project_revision_invariants.sql`
    - `009_client_feedback_intelligence.sql`
    - `010_phase3_feedback_revision_lineage.sql`
    - `011_phase4_draft_baseline_and_review_metadata.sql`
    - `012_schema_capability_probe.sql` (ends with `NOTIFY pgrst, 'reload schema';`)
+   - `013_preserve_edited_proposal_on_accept.sql` (updates `triage_feedback_proposal` to retain saved owner edits on accept/reject transitions and reloads PostgREST schema)
 3. **Reload PostgREST & run live read-only invariant audit:**
    - Execute `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor and run the `--print-audit-sql` query inside `BEGIN TRANSACTION READ ONLY; ... COMMIT;` verifying `all_capabilities_ready = true`, `bad_overload_count = 0`, `invalid_project_revision_pointers = 0`, `duplicate_open_draft_projects = 0`, `broken_feedback_proposal_provenance = 0`, and zero invalid hashes.
 4. **Deploy updated Render Oregon backend with `BRIEFREADY_MAINTENANCE_MODE=true` first:**

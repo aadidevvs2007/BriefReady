@@ -10,8 +10,8 @@ BriefReady prioritizes deterministic correctness, strict AI boundary discipline,
    - Deterministic readiness weights, decision credits, blocker caps, classification thresholds, and `ROUND_HALF_UP` `.5` rounding rules in `backend/app/intelligence/readiness.py` and `frontend/src/lib/readiness.ts` must remain identical. Add paired parity regression tests when adjusting scoring rules.
 
 2. **Preserve Strict AI & Security Boundaries**
-   - Never invoke Gemini outside `backend/app/intelligence/extraction.py` during `POST /api/analyze`.
-   - Keep `POST /api/brief/rebuild`, Decision Ledger mutations, and Readiness scoring 100% deterministic.
+   - Restrict Gemini calls strictly to explicit user-triggered, privacy-acknowledged boundaries inside `backend/app/intelligence/` (`extraction.py`, `feedback_decomposer.py`, and compact delta planning in `feedback_updater.py`) backed by deterministic Python verification.
+   - Keep `POST /api/brief/rebuild`, Decision Ledger confirmations, canonical revision/baseline hashing, and Readiness scoring 100% deterministic.
    - Keep POST submissions strictly gated on `connectionState === "ready"` in `RequestWorkspace` / frontend actions so cold-start `"connecting"` / `"degraded"` / `"error"` states preserve user drafts cleanly.
 
 3. **Respect Secret & CI Hygiene**

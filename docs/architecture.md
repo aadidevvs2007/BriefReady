@@ -9,28 +9,28 @@ BriefReady combines a protected single-call AI extraction boundary with determin
 ```mermaid
 flowchart TB
     subgraph Client["Next.js 15 Frontend (Vercel: brief-ready-indol.vercel.app)"]
-        UI["App Router Pages\n/ · /login · /signup · /projects (Library)\n/workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief (Sidebar Stages)"]
+        UI["App Router Pages\n/ · /login · /signup · /projects (Library)\n/workspace · /dashboard · /clarifications\n/decisions · /readiness · /brief · /review"]
         AUTH["AuthContext & Route Gate\nSupabase SSR Session · ProtectedRouteGate"]
-        CTX["AnalysisContext\nCloud Sync · Archive · Merge · Draft Recovery"]
+        CTX["AnalysisContext\nCloud Sync · Archive · Revisions · Feedback Triage"]
         WAKE["useBackendWakeup Hook\n3s poll · 8s req timeout · 90s cap"]
-        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · traceability.ts\nbriefMerge.ts · projectBackup.ts · documentImport.ts"]
-        LS[("Browser localStorage\nLocal Migration Candidates & Per-User Failed-Save Draft")]
+        DET_FE["Deterministic TS Modules\ndecisionLedger.ts · readiness.ts · traceability.ts\nbriefMerge.ts · revisionDiff.ts · exportBrief.ts"]
+        LS[("Browser localStorage\nOffline Sessions & Pending Cloud Recovery")]
     end
 
     subgraph Backend["FastAPI Backend (Render Oregon: briefready-j8gb.onrender.com)"]
-        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/brief/rebuild · /api/auth/me · /api/projects*"]
+        ROUTES["FastAPI Routes & Middleware\n/health · /ready · /api/analyze*\n/api/projects* · /revisions* · /feedback*"]
         JWT["auth.py\nSupabase JWKS / JWT Verification"]
-        STORE["project_store.py\nPostgREST Caller-JWT Store & Optimistic Locking"]
-        SEC["Security & Quota Layer\nTurnstile · Rate Limit · Global Quota"]
-        EXT["extraction.py\nGemini 3.5 Flash-Lite (LOW Thinking)"]
-        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\ndependencies · missing_info · questions\nreadiness.py · brief_builder.py · example_project.py"]
+        STORE["project_store.py\nPostgREST Caller-JWT Store & Canonical Hashing"]
+        SEC["Security & Quota Layer\nTurnstile · Rate Limit · Global Quota · Maintenance"]
+        EXT["Gemini Bounded Clients\nextraction.py · feedback_decomposer.py\nfeedback_updater.py (Gemini 3.5 Flash-Lite)"]
+        DET_BE["Deterministic Python Intelligence\nevidence · ambiguity · contradictions\nreadiness.py · brief_builder.py · review_links.py"]
     end
 
     subgraph Infra["External Services"]
         GEMINI[("Google Gemini API")]
         REDIS[("Upstash Redis")]
         TS["Cloudflare Turnstile"]
-        SUPA[("Supabase Auth & PostgreSQL\nprofiles · projects · FORCE RLS")]
+        SUPA[("Supabase Auth & PostgreSQL\nprofiles · projects · project_revisions\nclient_review_links · feedback_* · FORCE RLS")]
     end
 
     UI <--> AUTH
@@ -106,8 +106,14 @@ flowchart TB
 - **Privilege Boundary (`002_client_review_links.sql`)**: `anon` and `service_role` receive zero table privileges on `client_review_links` and `client_review_responses`. Owners manage links and mark responses applied via `FORCE ROW LEVEL SECURITY` (`auth.uid() = owner_id`). Public clients read and submit exclusively through two `SECURITY DEFINER` RPCs (`get_public_client_review`, `submit_public_client_review`) pinned to `search_path = ''` with no dynamic SQL, `FOR UPDATE` parent-row serialization, payload-verified idempotency (`submission_key` mismatches rejected with `IDEMPOTENCY_KEY_MISMATCH` / `409`), target item membership validation against `snapshot_payload`, and anti-enumeration `REVIEW_UNAVAILABLE` errors.
 - **Snapshot Versioning & Decision Guardrail**: Subsequent project edits bump `projects.version` without mutating prior snapshots, flagging older links with `snapshot_is_latest = false`. Overall snapshot approvals (`approve_scope`) never auto-confirm individual Decision Ledger entries; decision-targeted client comments surface an explicit `"Record into Decision Ledger"` button invoking `applyClientReviewResponseToDecision` (and `recordDecisionClientReapproval` where `needsReapproval` is active).
 
-### 6. Integrated Walkthrough Tutorial Player (`AppShell.tsx`, `TutorialPlayer.tsx`)
+### 6. Client Feedback Intelligence & Immutable Revisions (`007`–`013`)
+- **Immutable Project Revisions (`007`–`008`, `project_revisions`):** Every project initializes Revision `#1` (`approved`), locks milestones via `/revisions/checkpoint`, enforces canonical SHA-256 `state_hash` verification, and supports non-destructive bidirectional restoration (`/revisions/{id}/restore`).
+- **Evidence-Verified Feedback Decomposition (`009`, `feedback_decomposer.py`):** Decomposes selected client review comments into atomic proposals whose `verbatim_quote` must match character-for-character against the source comment (`feedback_analysis_batches`, `feedback_proposals`).
+- **Triage Edit Preservation (`013`):** Owner edits saved via `Save Edit` (`owner_edited_title`, `owner_edited_description`, `owner_confirmation_note`, `linked_decision_id`) remain intact when transitioning a proposal to `accepted`, `rejected`, or `pending` (`triage_feedback_proposal`). Accepting a proposal stages a brief delta only—it never auto-confirms a Decision Ledger item.
+- **Compact Schema Draft Generation & Baseline Verification (`010`–`011`, `feedback_updater.py`):** Uses a compact wire delta schema mapped into strict application-side semantic validation (preserving REQ-004 five-element booking workflow checks, Razorpay preference vs. pending gateway/onboarding distinction under `DEC-007`, unlinked `DEL-006` 5-page targets, manual brief edits, and confirmed decisions) stored as an unapproved `draft` revision with canonical `base_state_hash` verification before explicit owner approval (`/approve`) or safe replacement (`replace_existing_draft: true`).
+
+### 7. Integrated Walkthrough Tutorial Player (`AppShell.tsx`, `TutorialPlayer.tsx`)
 - **Single-Node Shell Integration**: `<TutorialPlayer />` mounts once inside `AppShell.tsx` alongside the persistent workspace shell while keeping `Navbar`, `WorkspaceSidebar`, and the written `OnboardingGuideModal` untouched.
 - **Route & Auth Scoped Visibility**: Displays a compact bottom-left `Tutorial` launcher strictly on authenticated Project Library and 5-stage workspace routes (`/projects`, `/workspace`, `/dashboard`, `/clarifications`, `/decisions`, `/readiness`, `/brief`), hiding automatically (and pausing active playback cleanly) when navigating onto public, auth, or unauthenticated client review (`/review*`) routes.
-- **Synchronized Local Static Assets**: Serves a self-contained `1280×720` (`H.264` + `AAC`, `16.44 MB`, faststart MP4) walkthrough video (`/tutorial/briefready-walkthrough.mp4`) captured cleanly over the live UI with synthetic data alongside synchronized WebVTT tracks (`/tutorial/captions.vtt`, `/tutorial/chapters.vtt`), Markdown transcript (`/tutorial/transcript.md`), and typed chapter metadata (`tutorialChapters.ts`) covering all 9 chapters (`00:00` Introduction -> `09:27` total).
+- **Synchronized Local Static Assets**: Serves a self-contained `1280×720` (`H.264` + `AAC`, ~`11.3 MB`, faststart MP4) Tutorial v3 walkthrough video (`/tutorial/briefready-walkthrough-v3.mp4`) captured over the isolated local demo UI alongside a `1280×720` poster thumbnail (`/tutorial/thumbnail.png`), WebVTT & SRT captions (`/tutorial/captions.vtt`, `/tutorial/captions.srt`), WebVTT chapter cues (`/tutorial/chapters.vtt`), Markdown transcript (`/tutorial/transcript.md`), and typed metadata (`tutorialChapters.ts`) covering all 12 chapters (`00:00` -> `06:00` total; v2 retained in Git history at `7450e13`).
 - **Zero-Autoplay State & Accessibility**: Preserves a single persistent `<video>` DOM element across `collapsed` -> `mini` (`<= 380px`) -> `maximized` (`role="dialog" aria-modal="true"`) states so playback position never resets, supports keyboard `Escape` minimization with focus restoration, and falls back gracefully with reload controls if media fails to load.
