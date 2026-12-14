@@ -22,8 +22,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Pre-Migration Maintenance Bridge (Frontend)", () => {
-  it("renders accessible MaintenanceScreen without exposing DB or infrastructure internals", () => {
+describe("Frontend Maintenance Mode Experience", () => {
+  it("renders accessible MaintenanceScreen without backend/DB internals or workspace controls", () => {
     render(<MaintenanceScreen />);
     const main = screen.getByRole("main");
     expect(main).toBeInTheDocument();
@@ -39,7 +39,7 @@ describe("Pre-Migration Maintenance Bridge (Frontend)", () => {
     expect(text).not.toContain("migration");
   });
 
-  it("renders MaintenanceScreen before StartupGate and workspace controls when NEXT_PUBLIC_MAINTENANCE_MODE=true", () => {
+  it("blocks workspace chrome, StartupGate, and API calls in AppShell when NEXT_PUBLIC_MAINTENANCE_MODE=true", () => {
     vi.stubEnv("NEXT_PUBLIC_MAINTENANCE_MODE", "true");
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
@@ -47,7 +47,7 @@ describe("Pre-Migration Maintenance Bridge (Frontend)", () => {
       <AuthProvider>
         <AnalysisProvider wakeupOptions={{ pollIntervalMs: 50, maxWaitMs: 2000, requestTimeoutMs: 1000 }}>
           <AppShell>
-            <div data-testid="workspace-child">Interactive Workspace</div>
+            <div data-testid="workspace-child">Workspace Inner Content</div>
           </AppShell>
         </AnalysisProvider>
       </AuthProvider>
@@ -105,7 +105,7 @@ describe("Pre-Migration Maintenance Bridge (Frontend)", () => {
       <AuthProvider>
         <AnalysisProvider wakeupOptions={{ pollIntervalMs: 50, maxWaitMs: 2000, requestTimeoutMs: 1000 }}>
           <AppShell>
-            <div data-testid="workspace-child">Interactive Workspace</div>
+            <div data-testid="workspace-child">Workspace Inner Content</div>
           </AppShell>
         </AnalysisProvider>
       </AuthProvider>

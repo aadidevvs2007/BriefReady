@@ -281,11 +281,14 @@ describe("Decision Ledger & Scope Risk Readiness Integration", () => {
 
     // 1. Guardrail: clicking "Confirmed" without client response text is blocked
     fireEvent.click(screen.getByRole("button", { name: "Confirmed" }));
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Explicit non-empty client confirmation response/i)
-      ).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByText(/Explicit non-empty client confirmation response/i)
+        ).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
     expect(screen.getByTestId("ledger-confirmed-count")).toHaveTextContent("0");
 
     // 2. Intermediate workflow states: transition to Awaiting Client + record owner

@@ -31,6 +31,7 @@ import { buildProjectBackupPayload } from "@/lib/projectBackup";
 import { CapabilityStatusPanel } from "@/components/status/CapabilityStatusPanel";
 import { BackupImportModal } from "@/components/projects/BackupImportModal";
 import { DocumentImportModal } from "@/components/projects/DocumentImportModal";
+import { UnsavedProjectSwitchModal } from "@/components/projects/UnsavedProjectSwitchModal";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 
@@ -75,6 +76,11 @@ export function ProjectsOverview() {
     migrateSelectedLocalProjects,
     startNewProjectWorkspace,
     dismissMigrationPrompt,
+    projectTitle,
+    cloudSyncStatus,
+    hasUnsavedProjectChanges,
+    flushCloudSaveForRevisionAction,
+    discardUnsavedProjectChanges,
     projectIndex,
     switchPersistedProject,
     toggleProjectArchiveById,
@@ -101,6 +107,14 @@ export function ProjectsOverview() {
   const [libraryActionError, setLibraryActionError] = useState<string | null>(
     null
   );
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    label: string;
+    run: () => void | Promise<void>;
+  } | null>(null);
+  const [switchModalBusy, setSwitchModalBusy] = useState<
+    "save" | "discard" | null
+  >(null);
+  const [switchModalError, setSwitchModalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!toolsMenuOpen) return;
@@ -223,7 +237,7 @@ export function ProjectsOverview() {
     return sorted;
   }, [activeTab, searchQuery, sortBy, unifiedItems]);
 
-  const handleOpenProject = async (projectId: string) => {
+  const executeOpenProject = async (projectId: string) => {
     setLibraryActionError(null);
     if (!isCloudAuthEnabled) {
       if (switchPersistedProject(projectId)) {
@@ -239,24 +253,88 @@ export function ProjectsOverview() {
     }
   };
 
-  const handleNewProject = () => {
-    startNewProjectWorkspace();
-    router.push("/workspace");
-  };
-
-  const handleCreateExample = async () => {
-    setLibraryActionError(null);
-    if (!isCloudAuthEnabled) {
-      if (backendReady) {
-        await runSampleDemoAnalysis();
-      }
-      router.push("/workspace?sample=sample-vague-ecommerce");
+  const executeWithUnsavedGuard = (
+    actionLabel: string,
+    run: () => void | Promise<void>
+  ) => {
+    if (hasUnsavedProjectChanges()) {
+      setSwitchModalError(null);
+      setPendingSwitchAction({ label: actionLabel, run });
       return;
     }
-    const created = await createExampleProjectInCloud();
-    if (created) {
-      router.push("/dashboard");
+    void run();
+  };
+
+  const handleOpenProject = (projectId: string) => {
+    executeWithUnsavedGuard("open another project", () =>
+      executeOpenProject(projectId)
+    );
+  };
+
+  const handleNewProject = () => {
+    executeWithUnsavedGuard("start a new project workspace", () => {
+      startNewProjectWorkspace();
+      router.push("/workspace");
+    });
+  };
+
+  const handleCreateExample = () => {
+    executeWithUnsavedGuard("create an example project", async () => {
+      setLibraryActionError(null);
+      if (!isCloudAuthEnabled) {
+        if (backendReady) {
+          await runSampleDemoAnalysis();
+        }
+        router.push("/workspace?sample=sample-vague-ecommerce");
+        return;
+      }
+      const created = await createExampleProjectInCloud();
+      if (created) {
+        router.push("/dashboard");
+      }
+    });
+  };
+
+  const handleConfirmSwitchSave = async () => {
+    if (!pendingSwitchAction || switchModalBusy) return;
+    setSwitchModalBusy("save");
+    setSwitchModalError(null);
+    const res = await flushCloudSaveForRevisionAction();
+    setSwitchModalBusy(null);
+    if (!res.ok) {
+      setSwitchModalError(
+        res.error ||
+          "Unable to save your current edits right now. Stay on this project or discard local changes to switch."
+      );
+      return;
     }
+    const nextAction = pendingSwitchAction.run;
+    setPendingSwitchAction(null);
+    await nextAction();
+  };
+
+  const handleConfirmSwitchDiscard = async () => {
+    if (!pendingSwitchAction || switchModalBusy) return;
+    setSwitchModalBusy("discard");
+    setSwitchModalError(null);
+    const res = await discardUnsavedProjectChanges();
+    setSwitchModalBusy(null);
+    if (!res.ok) {
+      setSwitchModalError(
+        res.error ||
+          "Could not verify the in-flight save with cloud storage. Your local edits are preserved—stay or retry."
+      );
+      return;
+    }
+    const nextAction = pendingSwitchAction.run;
+    setPendingSwitchAction(null);
+    await nextAction();
+  };
+
+  const handleStayOnCurrentProject = () => {
+    if (switchModalBusy) return;
+    setPendingSwitchAction(null);
+    setSwitchModalError(null);
   };
 
   const handleConfirmDelete = async (projectId: string) => {
@@ -384,7 +462,10 @@ export function ProjectsOverview() {
                   role="menuitem"
                   onClick={() => {
                     setToolsMenuOpen(false);
-                    setDocumentImportOpen(true);
+                    executeWithUnsavedGuard(
+                      "import a client request",
+                      () => setDocumentImportOpen(true)
+                    );
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
                 >
@@ -396,7 +477,10 @@ export function ProjectsOverview() {
                   role="menuitem"
                   onClick={() => {
                     setToolsMenuOpen(false);
-                    setBackupImportOpen(true);
+                    executeWithUnsavedGuard(
+                      "import a project backup",
+                      () => setBackupImportOpen(true)
+                    );
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
                 >
@@ -408,7 +492,7 @@ export function ProjectsOverview() {
                   role="menuitem"
                   onClick={() => {
                     setToolsMenuOpen(false);
-                    void handleCreateExample();
+                    handleCreateExample();
                   }}
                   disabled={
                     isCloudAuthEnabled && (isCreatingExample || !backendReady)
@@ -906,6 +990,19 @@ export function ProjectsOverview() {
       <DocumentImportModal
         open={documentImportOpen}
         onClose={() => setDocumentImportOpen(false)}
+      />
+      <UnsavedProjectSwitchModal
+        open={pendingSwitchAction !== null}
+        currentProjectTitle={
+          projectTitle || analysis?.project_type || "Untitled Project"
+        }
+        actionLabel={pendingSwitchAction?.label ?? "switch projects"}
+        cloudSyncStatus={cloudSyncStatus}
+        busyAction={switchModalBusy}
+        errorMessage={switchModalError}
+        onSaveAndContinue={() => void handleConfirmSwitchSave()}
+        onDiscardAndContinue={() => void handleConfirmSwitchDiscard()}
+        onStay={handleStayOnCurrentProject}
       />
     </main>
   );

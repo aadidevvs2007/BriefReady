@@ -5,7 +5,7 @@
 ## 1. Health & Production Readiness Endpoints
 
 - **`GET /health` (Liveness):** Always returns HTTP `200` while the FastAPI process is alive. Does not fail if Gemini or Redis is temporarily degraded, and exposes no secrets.
-- **`GET /ready` (Readiness):** Evaluates production dependencies (`gemini_configured`, `turnstile_ready`, `redis_configured`, `redis_reachable`, `hmac_secret_configured`, `admin_usage_configured`, `cors_configured`, `allowed_hosts_configured`). Returns HTTP `503` in `APP_ENV=production` whenever required dependencies are missing or Redis is unreachable.
+- **`GET /ready` (Readiness):** Evaluates production dependencies (`gemini_configured`, `turnstile_ready`, `redis_configured`, `redis_reachable`, `hmac_secret_configured`, `admin_usage_configured`, `cors_configured`, `allowed_hosts_configured`, `review_gateway_configured`, and PostgreSQL `database_capabilities` via Migration `012` probe). Returns HTTP `503` when `BRIEFREADY_MAINTENANCE_MODE=true` or in `APP_ENV=production` whenever required dependencies or schema capabilities are missing.
 
 ---
 
@@ -41,17 +41,17 @@ Invoke-RestMethod -Uri "https://briefready-j8gb.onrender.com/api/admin/usage" -H
 
 ## 4. Local Windows Development Commands
 
-Project path: `D:\Project\BriefReady` | Python Conda environment: `D:\project_env` (`Python 3.12.15`)
+Example Windows setup using Conda environment `D:\project_env` (`Python 3.12`):
 
 **Backend Terminal:**
 ```powershell
-cd D:\Project\BriefReady\backend
+cd backend
 conda run -p D:\project_env --no-capture-output python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 **Frontend Terminal:**
 ```powershell
-cd D:\Project\BriefReady\frontend
+cd frontend
 npm.cmd run dev
 ```
 

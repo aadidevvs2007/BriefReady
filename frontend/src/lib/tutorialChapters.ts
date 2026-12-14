@@ -17,316 +17,341 @@ export interface TutorialChapter {
   cues: TutorialTranscriptCue[];
 }
 
-export const TUTORIAL_VIDEO_SRC = "/tutorial/briefready-walkthrough.mp4";
+export const TUTORIAL_VIDEO_SRC = "/tutorial/briefready-walkthrough-v3.mp4";
 export const TUTORIAL_CAPTIONS_SRC = "/tutorial/captions.vtt";
 export const TUTORIAL_CHAPTERS_SRC = "/tutorial/chapters.vtt";
 export const TUTORIAL_TRANSCRIPT_SRC = "/tutorial/transcript.md";
-export const TUTORIAL_DURATION_SECONDS = 567.93;
+export const TUTORIAL_THUMBNAIL_SRC = "/tutorial/thumbnail.png";
+export const TUTORIAL_DURATION_SECONDS = 358.5;
 
 export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
   {
     "id": "ch1",
     "number": 1,
-    "title": "Introduction to BriefReady",
+    "title": "Introduction & Project Creation",
     "startSeconds": 0.0,
-    "endSeconds": 51.03,
+    "endSeconds": 45.88,
     "timestampLabel": "00:00",
-    "durationLabel": "00:51",
-    "description": "Why informal client requests cause scope disputes and how BriefReady structures scoping across five evidence-backed stages.",
+    "durationLabel": "00:46",
+    "description": "Launching BriefReady in Local Demo mode, signing in, creating a clinic website project, and inspecting initial analysis.",
     "cues": [
       {
         "id": "c1_1",
         "startSeconds": 0.0,
         "timestampLabel": "00:00",
-        "text": "Welcome to BriefReady. Freelancers and small teams often start projects from informal client messages, emails, and chat threads that mix clear requirements with vague wording, hidden assumptions, and unresolved scope decisions."
+        "text": "Welcome to BriefReady. In this walkthrough, we'll explore how to turn project requests into clear, structured and actionable project briefs."
       },
       {
         "id": "c1_2",
-        "startSeconds": 16.94,
-        "timestampLabel": "00:17",
-        "text": "Simply asking an AI model to rewrite a message into a document leaves critical gaps undetected. BriefReady solves this with an evidence-first, five-stage scoping workflow: Analyse, Clarify, Decide, Assess, and Deliver."
+        "startSeconds": 10.61,
+        "timestampLabel": "00:11",
+        "text": "We are running completely offline in Local Demo mode on localhost, using an in-memory project store and deterministic demo responders with zero live Gemini calls."
       },
       {
         "id": "c1_3",
+        "startSeconds": 21.68,
+        "timestampLabel": "00:22",
+        "text": "After signing in to the Project Library, we start a new workspace for Meridian Physiotherapy Clinic, enter the client request, confirm processing, and run analysis."
+      },
+      {
+        "id": "c1_4",
         "startSeconds": 33.97,
         "timestampLabel": "00:34",
-        "text": "Every extracted requirement links back to verbatim client wording, client confirmations are enforced with strict guardrails, scope readiness is measured deterministically, and clients can review approved snapshots through scoped review links."
+        "text": "Stage one immediately separates confirmed scope like responsive pages and services overview from unclear scope like online booking, online payments, and urgent ASAP timing."
       }
     ]
   },
   {
     "id": "ch2",
     "number": 2,
-    "title": "Project Library",
-    "startSeconds": 51.03,
-    "endSeconds": 102.79,
-    "timestampLabel": "00:51",
-    "durationLabel": "00:52",
-    "description": "Searching, filtering, restoring saved projects, Project Tools imports/backups, and creating sample workspaces without spending AI quota.",
+    "title": "Evidence, Clarifications & Decision Ledger",
+    "startSeconds": 45.88,
+    "endSeconds": 89.2,
+    "timestampLabel": "00:46",
+    "durationLabel": "00:43",
+    "description": "Verifying exact verbatim quotes, authoring client questions, and enforcing the Decision Ledger confirmation gate.",
     "cues": [
       {
         "id": "c2_1",
-        "startSeconds": 51.03,
-        "timestampLabel": "00:51",
-        "text": "Chapter two: Project Library. Signing into BriefReady opens your Project Library. Here you can create a new project, search or filter active, attention-needed, and archived workspaces, or reopen an existing project immediately without consuming any AI quota."
+        "startSeconds": 45.88,
+        "timestampLabel": "00:46",
+        "text": "Switching to the Evidence tab highlights the exact verbatim substring behind each extracted requirement in the original request\u2014never paraphrased or invented."
       },
       {
         "id": "c2_2",
-        "startSeconds": 72.27,
-        "timestampLabel": "01:12",
-        "text": "If you want to explore with zero setup or AI calls, Create Example Project generates an illustrative sample workspace deterministically in PostgreSQL."
+        "startSeconds": 55.82,
+        "timestampLabel": "00:56",
+        "text": "In Stage two, Clarifications turns missing details and vague phrases into prioritised client questions while keeping internal developer notes isolated."
       },
       {
         "id": "c2_3",
-        "startSeconds": 84.06,
-        "timestampLabel": "01:24",
-        "text": "Under Project Tools, you can also import a client brief document, restore a portable dot-briefready-dot-json backup, or bring previously saved browser-local projects into authenticated cloud storage so your work stays synchronized across devices."
+        "startSeconds": 66.09,
+        "timestampLabel": "01:06",
+        "text": "Stage three is the Decision Ledger. Notice the confirmation guardrail: trying to mark a decision Confirmed without written client confirmation text is rejected immediately."
+      },
+      {
+        "id": "c2_4",
+        "startSeconds": 77.86,
+        "timestampLabel": "01:18",
+        "text": "Once real client direction is recorded, we explicitly confirm the resolved decision while keeping branding, booking rules, and payment gateway questions open."
       }
     ]
   },
   {
     "id": "ch3",
     "number": 3,
-    "title": "Stage 1 — Analyse",
-    "startSeconds": 102.79,
-    "endSeconds": 170.3,
-    "timestampLabel": "01:43",
-    "durationLabel": "01:08",
-    "description": "Submitting a request for Gemini extraction, highlighting verbatim evidence, and inspecting requirements, contradictions, and open decisions.",
+    "title": "Scope Risk, Readiness & Traceability",
+    "startSeconds": 89.2,
+    "endSeconds": 124.62,
+    "timestampLabel": "01:29",
+    "durationLabel": "00:35",
+    "description": "Inspecting weighted deterministic 0\u2013100 readiness scoring, blocker caps, approved traceability links, and scope impact previews.",
     "cues": [
       {
         "id": "c3_1",
-        "startSeconds": 102.79,
-        "timestampLabel": "01:43",
-        "text": "Chapter three: Stage one, Analyse. In the Request Workspace, paste a raw client message or import a text, markdown, Word, or text-based PDF file. Here we load a synthetic e-commerce and booking portal request containing explicit features alongside unclear timing and conflicting payment rules."
+        "startSeconds": 89.2,
+        "timestampLabel": "01:29",
+        "text": "Stage four computes deterministic Readiness from zero to one hundred across Scope Clarity at thirty-five percent, Decision Completeness at thirty, Dependencies at twenty, and Delivery at fifteen."
       },
       {
         "id": "c3_2",
-        "startSeconds": 126.27,
-        "timestampLabel": "02:06",
-        "text": "Once the server health check confirms readiness, running the analysis produces structured extraction and deterministic intelligence checks, moving into the Intelligence Dashboard."
+        "startSeconds": 102.54,
+        "timestampLabel": "01:43",
+        "text": "Open blockers cap readiness automatically. Below, Requirement Traceability links requirements, risks, and deliverables so you can approve dependencies cleanly."
       },
       {
         "id": "c3_3",
-        "startSeconds": 138.63,
-        "timestampLabel": "02:19",
-        "text": "In the dashboard, requirements are classified as Confirmed, Unclear, or Missing. Clicking any requirement highlights its exact verbatim evidence quotation inside the original client message, proving what the client actually wrote."
-      },
-      {
-        "id": "c3_4",
-        "startSeconds": 156.01,
-        "timestampLabel": "02:36",
-        "text": "Switch to Contradictions and Decisions tabs to inspect detected scope conflicts, vague phrases, missing domain decisions, and explicit requirement dependencies before writing a line of code."
+        "startSeconds": 114.57,
+        "timestampLabel": "01:55",
+        "text": "Before changing agreed scope, the Scope Impact Simulator traces downstream deliverables and lets you cancel safely without mutating the baseline."
       }
     ]
   },
   {
     "id": "ch4",
     "number": 4,
-    "title": "Stage 2 — Clarify",
-    "startSeconds": 170.3,
-    "endSeconds": 213.68,
-    "timestampLabel": "02:50",
-    "durationLabel": "00:43",
-    "description": "Prioritizing missing information, separating internal developer notes, and drafting optional clarification answers safely.",
+    "title": "Editable Brief, Deliverables & Manual Protection",
+    "startSeconds": 124.62,
+    "endSeconds": 148.2,
+    "timestampLabel": "02:05",
+    "durationLabel": "00:24",
+    "description": "Customizing brief overview text, deliverable hour estimates, custom checklist items, and saving Revision 1.",
     "cues": [
       {
         "id": "c4_1",
-        "startSeconds": 170.3,
-        "timestampLabel": "02:50",
-        "text": "Chapter four: Stage two, Clarify. In the Clarifications Workspace, BriefReady organizes missing information and ambiguous wording into priority-ranked questions for your client."
+        "startSeconds": 124.62,
+        "timestampLabel": "02:05",
+        "text": "In Stage five, the Project Brief separates confirmed scope from open questions marked To be confirmed. Owners can edit overview sections cleanly."
       },
       {
         "id": "c4_2",
-        "startSeconds": 184.95,
-        "timestampLabel": "03:05",
-        "text": "You can keep internal developer estimation notes separate from client-facing wording, copy ready-to-send clarification questions, or review optional AI-suggested answer phrasings."
-      },
-      {
-        "id": "c4_3",
-        "startSeconds": 198.15,
-        "timestampLabel": "03:18",
-        "text": "Crucially, selecting a suggested option only populates a draft. Requirements remain separate from confirmed scope until you record an explicit client response, keeping unresolved matters transparent."
+        "startSeconds": 135.12,
+        "timestampLabel": "02:15",
+        "text": "We also refine deliverable hour estimates, add a custom deliverable, and save cloud Revision one. Manual edits and checklist selections stay protected across future updates."
       }
     ]
   },
   {
     "id": "ch5",
     "number": 5,
-    "title": "Stage 3 — Decide",
-    "startSeconds": 213.68,
-    "endSeconds": 277.89,
-    "timestampLabel": "03:34",
-    "durationLabel": "01:04",
-    "description": "Using the six Decision Ledger states, client-response confirmation guardrails, chronological history, and re-approval controls.",
+    "title": "Client Review Link & Frozen Snapshot",
+    "startSeconds": 148.2,
+    "endSeconds": 173.16,
+    "timestampLabel": "02:28",
+    "durationLabel": "00:25",
+    "description": "Previewing the strict allowlisted client view and creating a scoped hash-protected fragment link.",
     "cues": [
       {
         "id": "c5_1",
-        "startSeconds": 213.68,
-        "timestampLabel": "03:34",
-        "text": "Chapter five: Stage three, Decide. Every open clarification or conflict feeds into the accountable Decision Ledger with six lifecycle states: Unresolved, Question Prepared, Awaiting Client, Confirmed, Rejected, and Deferred."
+        "startSeconds": 148.2,
+        "timestampLabel": "02:28",
+        "text": "To collect structured client feedback, click Share for review and Preview Client View. Only allowlisted scope items appear; internal notes and risk internals remain excluded."
       },
       {
         "id": "c5_2",
-        "startSeconds": 233.15,
-        "timestampLabel": "03:53",
-        "text": "BriefReady enforces strict integrity guardrails. Attempting to mark a decision Confirmed with an empty client response is blocked immediately—AI suggestions can never auto-confirm client agreement."
-      },
-      {
-        "id": "c5_3",
-        "startSeconds": 247.08,
-        "timestampLabel": "04:07",
-        "text": "When you enter an actual client reply and confirm the decision, BriefReady preserves the original verbatim evidence quotation, timestamps the transition in the chronological Decision History, and updates linked risks and brief sections deterministically."
-      },
-      {
-        "id": "c5_4",
-        "startSeconds": 264.2,
-        "timestampLabel": "04:24",
-        "text": "Remember: even when an upstream change flags a confirmed decision for re-approval, an internal team review acknowledgement logs your review without ever replacing explicit client confirmation."
+        "startSeconds": 160.64,
+        "timestampLabel": "02:41",
+        "text": "Create Review Link issues a fourteen-day capability link carrying its token in the URL fragment, while storage saves only an S H A two-fifty-six hash of the frozen version-one snapshot."
       }
     ]
   },
   {
     "id": "ch6",
     "number": 6,
-    "title": "Stage 4 — Assess",
-    "startSeconds": 277.89,
-    "endSeconds": 375.11,
-    "timestampLabel": "04:38",
-    "durationLabel": "01:37",
-    "description": "Understanding the deterministic 0–100 Readiness Gauge, blocker caps, Requirement Traceability approvals, Scope Impact preview, and Change History.",
+    "title": "Client Feedback Submission",
+    "startSeconds": 173.16,
+    "endSeconds": 195.74,
+    "timestampLabel": "02:53",
+    "durationLabel": "00:23",
+    "description": "Opening the review link in an unauthenticated browser session, verifying token scrubbing, and submitting clinic feedback.",
     "cues": [
       {
         "id": "c6_1",
-        "startSeconds": 277.89,
-        "timestampLabel": "04:38",
-        "text": "Chapter six: Stage four, Assess. Here the Scope Readiness Meter scores specification completeness from zero to one hundred across four transparent deterministic dimensions: Scope Clarity at thirty-five percent, Decision Completeness at thirty percent, Dependency Resolution at twenty percent, and Delivery Definition at fifteen percent."
+        "startSeconds": 173.16,
+        "timestampLabel": "02:53",
+        "text": "Opening the review URL in a separate unauthenticated browser immediately stores the token in session storage and scrubs it from the address bar."
       },
       {
         "id": "c6_2",
-        "startSeconds": 303.39,
-        "timestampLabel": "05:03",
-        "text": "High-severity open blockers cap the overall readiness classification so a project with unresolved scope risks cannot look falsely ready. Below the risk list sits Requirement Traceability and Scope Impact."
-      },
-      {
-        "id": "c6_3",
-        "startSeconds": 318.07,
-        "timestampLabel": "05:18",
-        "text": "The Traceability tab connects requirements to evidence, decisions, risks, and deliverables. Unapproved candidate links remain clearly labeled as suggestions and do not count as confirmed scope until you click Approve Link."
-      },
-      {
-        "id": "c6_4",
-        "startSeconds": 334.84,
-        "timestampLabel": "05:35",
-        "text": "In the Simulate Change tab, propose an actual requirement revision to preview direct and transitive ripple paths across linked decisions and deliverables. Note that Affected Workload sums existing deliverable estimates—it is never claimed as automatic rework hours, and unestimated items stay marked unknown rather than zero."
-      },
-      {
-        "id": "c6_5",
-        "startSeconds": 356.67,
-        "timestampLabel": "05:57",
-        "text": "Previews never mutate project state. Only after ticking the confirmation box and clicking Confirm and Apply Scope Change does BriefReady update the requirement, append an entry to Change History, and flag touched confirmed decisions for client re-approval."
+        "startSeconds": 182.23,
+        "timestampLabel": "03:02",
+        "text": "Clinic coordinator Doctor Maya Lin selects Request changes and details booking steps, a Razorpay preference, five website pages, clinic photos, and an optional SMS campaign idea."
       }
     ]
   },
   {
     "id": "ch7",
     "number": 7,
-    "title": "Stage 5 — Deliver",
-    "startSeconds": 375.11,
-    "endSeconds": 436.78,
-    "timestampLabel": "06:15",
-    "durationLabel": "01:02",
-    "description": "Editing the project brief with rebuild-protection, managing deliverables, exporting Markdown/DOCX/PDF/backups, and creating scoped review links.",
+    "title": "Feedback Intelligence & Provenance",
+    "startSeconds": 195.74,
+    "endSeconds": 216.92,
+    "timestampLabel": "03:16",
+    "durationLabel": "00:21",
+    "description": "Loading client responses in the owner brief and decomposing them into quote-verified atomic proposals.",
     "cues": [
       {
         "id": "c7_1",
-        "startSeconds": 375.11,
-        "timestampLabel": "06:15",
-        "text": "Chapter seven: Stage five, Deliver. Open the Editable Project Brief to review client-confirmed scope alongside clearly marked unresolved items."
+        "startSeconds": 195.74,
+        "timestampLabel": "03:16",
+        "text": "Back in the owner workspace, clicking Refresh Status loads Doctor Maya Lin's persisted response inside Client Feedback Intelligence."
       },
       {
         "id": "c7_2",
-        "startSeconds": 387.23,
-        "timestampLabel": "06:27",
-        "text": "Manual section edits, custom checklist items, completion checkmarks, and hour estimates are protected across future deterministic brief rebuilds, with conflict review prompts if new decisions touch edited paragraphs."
-      },
-      {
-        "id": "c7_3",
-        "startSeconds": 402.9,
-        "timestampLabel": "06:43",
-        "text": "You can export the brief or complete project report as Markdown, plain text, Word docx, or PDF print, or download a portable dot-briefready-dot-json backup at any time."
-      },
-      {
-        "id": "c7_4",
-        "startSeconds": 416.4,
-        "timestampLabel": "06:56",
-        "text": "To share with your client, click Share for review. Preview exactly which requirements, deliverables, and decisions are included—internal notes, risk internals, and account details remain excluded—then create a scoped fourteen-day review link and copy the one-time fragment URL."
+        "startSeconds": 204.86,
+        "timestampLabel": "03:25",
+        "text": "After acknowledging processing, Analyse Feedback runs the local demo decomposer, producing five atomic proposals\u2014each anchored side-by-side to a verified verbatim quote."
       }
     ]
   },
   {
     "id": "ch8",
     "number": 8,
-    "title": "Client Review Portal",
-    "startSeconds": 436.78,
-    "endSeconds": 510.13,
-    "timestampLabel": "07:17",
-    "durationLabel": "01:13",
-    "description": "How clients review frozen scope snapshots safely without an account, and how owners record targeted replies into the Decision Ledger.",
+    "title": "Proposal Triage, Editing & Guardrails",
+    "startSeconds": 216.92,
+    "endSeconds": 256.1,
+    "timestampLabel": "03:37",
+    "durationLabel": "00:39",
+    "description": "Accepting booking and pages proposals, editing the Razorpay preference proposal, saving edits before accepting, and rejecting out-of-scope campaigns.",
     "cues": [
       {
         "id": "c8_1",
-        "startSeconds": 436.78,
-        "timestampLabel": "07:17",
-        "text": "Chapter eight: Client Review Portal. Your client opens the shared link in a separate browser without creating an account. The raw capability token is extracted immediately and scrubbed from the visible address bar."
+        "startSeconds": 216.92,
+        "timestampLabel": "03:37",
+        "text": "Remember: accepting a feedback proposal stages a brief update, not a confirmed Decision Ledger entry. First we accept the appointment booking workflow proposal."
       },
       {
         "id": "c8_2",
-        "startSeconds": 452.31,
-        "timestampLabel": "07:32",
-        "text": "The client sees only the frozen, allowlisted scope snapshot with zero internal notes or risk scores. They can Approve Scope, Request Changes with a required explanation, or submit a Comment targeted to a specific decision."
+        "startSeconds": 228.73,
+        "timestampLabel": "03:49",
+        "text": "Next, for online payments, we click Edit, clarify that Razorpay is a stated preference pending final gateway selection and merchant onboarding, click Save Edit, and then click Accept."
       },
       {
         "id": "c8_3",
-        "startSeconds": 469.23,
-        "timestampLabel": "07:49",
-        "text": "Notice two important safeguards. First, the portal is a recorded review workflow, not a legally binding electronic signature. Second, approving the overall snapshot confirms only that snapshot version—it does not approve newer workspace edits or automatically confirm every individual Decision Ledger entry."
-      },
-      {
-        "id": "c8_4",
-        "startSeconds": 492.42,
-        "timestampLabel": "08:12",
-        "text": "Back in your workspace on any device, refreshing the Share panel displays the persisted client feedback. For decision-targeted responses, click Record into Decision Ledger to explicitly apply the client's reply with snapshot hash provenance."
+        "startSeconds": 242.11,
+        "timestampLabel": "04:02",
+        "text": "BriefReady preserves our saved edits cleanly on acceptance. We then accept the five website pages, accept clinic photo clarification, and reject the out-of-scope SMS promotional blasts."
       }
     ]
   },
   {
     "id": "ch9",
     "number": 9,
-    "title": "Final Tips & Workflow Best Practices",
-    "startSeconds": 510.13,
-    "endSeconds": 567.93,
-    "timestampLabel": "08:30",
-    "durationLabel": "00:58",
-    "description": "Practical habits for keeping cloud workspaces backed up, communicating readiness honestly, and reviewing AI assistance responsibly.",
+    "title": "Safe Draft Generation & Replacement",
+    "startSeconds": 256.1,
+    "endSeconds": 280.92,
+    "timestampLabel": "04:16",
+    "durationLabel": "00:25",
+    "description": "Generating Draft Revision 2 without altering Revision 1, then safely replacing the open draft as Revision 3.",
     "cues": [
       {
         "id": "c9_1",
-        "startSeconds": 510.13,
-        "timestampLabel": "08:30",
-        "text": "Chapter nine: Final tips. Keep your workspace saved to cloud storage so you can create links on a laptop and review client replies from any device, while downloading portable dot-briefready-dot-json backups before major scope revisions."
+        "startSeconds": 256.1,
+        "timestampLabel": "04:16",
+        "text": "With four verified proposals staged, clicking Generate Updated Brief Draft validates proposal provenance and creates Draft Revision two, Pending Owner Approval\u2014leaving Revision one untouched."
       },
       {
         "id": "c9_2",
-        "startSeconds": 528.3,
-        "timestampLabel": "08:48",
-        "text": "If a review link is misplaced or needs an updated scope, revoke it immediately or issue a replacement link. Revoked and expired links stop accepting responses right away."
+        "startSeconds": 268.79,
+        "timestampLabel": "04:29",
+        "text": "If you adjust wording and regenerate while a draft is open, BriefReady prevents silent overwrites and lets you choose Discard Existing Draft and Regenerate to produce Draft Revision three safely."
+      }
+    ]
+  },
+  {
+    "id": "ch10",
+    "number": 10,
+    "title": "Comparison, Provenance & Owner Approval",
+    "startSeconds": 280.92,
+    "endSeconds": 307.48,
+    "timestampLabel": "04:41",
+    "durationLabel": "00:27",
+    "description": "Verifying exact canonical baseline hashes, inspecting scoped requirement and decision diffs, and approving Revision 3.",
+    "cues": [
+      {
+        "id": "c10_1",
+        "startSeconds": 280.92,
+        "timestampLabel": "04:41",
+        "text": "Clicking Review Draft Changes verifies the exact canonical baseline hash and opens side-by-side comparison. Booking workflow is confirmed while online payments stay Unclear with Razorpay preference preserved."
       },
       {
-        "id": "c9_3",
-        "startSeconds": 541.02,
-        "timestampLabel": "09:01",
-        "text": "Avoid two common scoping mistakes: never treat AI-generated suggestions as client decisions, and always check Stage four Readiness and Stage two Clarifications before sending a final agreement. Follow the five stages in order—Analyse, Clarify, Decide, Assess, and Deliver—and you can open this floating tutorial anytime you need a refresher. Thanks for watching."
+        "id": "c10_2",
+        "startSeconds": 294.5,
+        "timestampLabel": "04:55",
+        "text": "The five core pages and unconfirmed branding clarification appear cleanly alongside verbatim quote provenance. Clicking Approve Draft and Make Current locks Revision three as our approved milestone."
+      }
+    ]
+  },
+  {
+    "id": "ch11",
+    "number": 11,
+    "title": "Immutable History, Link Replacement & Export",
+    "startSeconds": 307.48,
+    "endSeconds": 340.9,
+    "timestampLabel": "05:07",
+    "durationLabel": "00:33",
+    "description": "Restoring revisions non-destructively in both directions, revoking outdated review links, issuing an updated link, and exporting deliverables.",
+    "cues": [
+      {
+        "id": "c11_1",
+        "startSeconds": 307.48,
+        "timestampLabel": "05:07",
+        "text": "Inside Immutable Revision History, restoring Revision one creates approved Revision four without erasing history, and restoring Revision three cleanly brings back Revision five."
+      },
+      {
+        "id": "c11_2",
+        "startSeconds": 318.96,
+        "timestampLabel": "05:19",
+        "text": "In Share for review, the earlier version-one link is automatically flagged Outdated Snapshot. We revoke it and issue a fresh review link pointing to Revision five."
+      },
+      {
+        "id": "c11_3",
+        "startSeconds": 330.09,
+        "timestampLabel": "05:30",
+        "text": "Finally, Export Brief downloads the finalized brief as Markdown, Plain Text, or Word Docx alongside complete JSON backups and reports."
+      }
+    ]
+  },
+  {
+    "id": "ch12",
+    "number": 12,
+    "title": "Privacy, Grounding & Approval Safeguards",
+    "startSeconds": 340.9,
+    "endSeconds": 358.49,
+    "timestampLabel": "05:41",
+    "durationLabel": "00:18",
+    "description": "Summarizing evidence grounding, canonical baseline integrity, and explicit separation of feedback vs formal client approval.",
+    "cues": [
+      {
+        "id": "c12_1",
+        "startSeconds": 340.9,
+        "timestampLabel": "05:41",
+        "text": "Every step in BriefReady keeps accountability crystal clear: client comments never auto-confirm decisions, edits and baselines are hash-verified, and manual work stays protected."
+      },
+      {
+        "id": "c12_2",
+        "startSeconds": 353.45,
+        "timestampLabel": "05:53",
+        "text": "Thanks for watching the BriefReady version three walkthrough."
       }
     ]
   }

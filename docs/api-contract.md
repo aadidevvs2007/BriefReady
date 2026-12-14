@@ -20,8 +20,8 @@ Returns JSON including:
 
 ### `GET /ready`
 Dependency readiness probe used as step 2 of frontend wake-up probing (every `3s`, `8s` per-request timeout, `90s` overall wake-up window).
-- Verifies Redis connectivity (when configured), Gemini config, Turnstile config, and review RPC gateway (`review_gateway_configured`: `SUPABASE_URL` + `SUPABASE_SECRET_KEY`).
-- In production (`is_production = true`), returns HTTP `503 Service Unavailable` when dependencies (including `SUPABASE_SECRET_KEY`) are not ready, causing the frontend to enter `"degraded"` state and keep analysis/rebuild POST actions disabled until resolved.
+- Verifies Redis connectivity (when configured), Gemini config, Turnstile config, review RPC gateway (`review_gateway_configured`: `SUPABASE_URL` + `SUPABASE_SECRET_KEY`), and read-only PostgreSQL schema capability flags via `public.get_briefready_schema_capabilities()` (`database_capabilities`, `migration_012_ready`).
+- When `BRIEFREADY_MAINTENANCE_MODE=true` or production dependencies/migrations are not ready (`is_production = true`), returns HTTP `503 Service Unavailable`, keeping POST actions and schema-gated workflows fail-closed cleanly.
 
 ---
 
@@ -134,6 +134,33 @@ Every response forces `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
 
 - `POST /api/public/reviews/inspect` -> `PublicReviewInspectResponse`: Rate-limited (`PUBLIC_REVIEW_READS_PER_MINUTE = 30`); hashes bearer `token` with SHA-256 and calls `public.get_public_client_review(p_token_hash)`. Does not require a Turnstile challenge on read/inspection. Returns allowlisted `snapshot_payload`, `snapshot_version`, `snapshot_is_latest`, expiry, and public responses.
 - `POST /api/public/reviews/respond` -> `PublicReviewSubmitResponse`: Rate-limited (`PUBLIC_REVIEW_WRITES_PER_MINUTE = 10`), enforces Turnstile (`TURNSTILE_REVIEW_ACTION=briefready_review`; optional temporary `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` rollout flag) when `TURNSTILE_ENABLED=true`, validates written comments (`>= 3` chars for `request_changes`/`comment`), verifies optional `target_item_id` membership in `snapshot_payload`, deduplicates matching retries via `submission_key` while rejecting altered replays with `409 IDEMPOTENCY_KEY_MISMATCH`, and calls `public.submit_public_client_review(...)` (`FOR UPDATE` row lock). Overall approvals never auto-confirm individual Decision Ledger records.
+
+---
+
+## Immutable Project Revisions (`/api/projects/{project_id}/revisions*`)
+
+All revision endpoints require caller Supabase JWT (`Authorization: Bearer <jwt>`), verify project ownership, make **zero Gemini calls**, and enforce SHA-256 canonical `state_hash` and pre-draft baseline verification (`base_state_hash`).
+
+- `GET /api/projects/{project_id}/revisions` -> `ProjectRevisionListResponse`: Lists chronological immutable revisions (`initial`, `manual_checkpoint`, `feedback_rerun`, `restore`) with `status` (`approved` | `draft` | `superseded`), `state_hash`, and provenance links.
+- `GET /api/projects/{project_id}/revisions/{revision_id}` -> `ProjectRevisionRecord`: Returns full revision snapshot and metadata.
+- `GET /api/projects/{project_id}/revisions/{revision_id}/compare` -> `RevisionCompareResponse`: Verifies canonical `base_state_hash` against `base_snapshot_state` (reporting verified baseline diffs, or failing safely with `Baseline Unavailable` if mismatched/missing), returning requirement/deliverable/decision/brief deltas and linked feedback proposal provenance.
+- `POST /api/projects/{project_id}/revisions/checkpoint` (`201 Created`) -> `ProjectRevisionMutationResponse`: Locks an immutable manual milestone revision.
+- `POST /api/projects/{project_id}/revisions/{revision_id}/approve` -> `ProjectRevisionMutationResponse`: Explicitly approves a `draft` revision with `expected_project_version` concurrency guard, marking it active and superseding the previous approved revision without mutating historical snapshots.
+- `POST /api/projects/{project_id}/revisions/{revision_id}/discard` -> `DiscardRevisionResponse`: Safely removes an unapproved `draft` revision while preserving the approved brief and accepted proposals.
+- `POST /api/projects/{project_id}/revisions/{revision_id}/restore` (`201 Created`) -> `ProjectRevisionMutationResponse`: Non-destructively restores an older approved revision as a brand-new approved revision (`revision_kind: "restore"`), optionally replacing an open draft if confirmed.
+
+---
+
+## Client Feedback Intelligence (`/api/projects/{project_id}/feedback/*`)
+
+AI-assisted endpoints enforce Turnstile (when enabled), per-IP & global Gemini rate/quota limits, schema capability checks (`503 FEATURE_MIGRATION_PENDING` if Migrations `009`–`013` are missing), and explicit `privacy_acknowledged: true`.
+
+- `POST /api/projects/{project_id}/feedback/analyze` (`201 Created`) -> `FeedbackAnalyzeResponse`: Decomposes selected client review responses into atomic proposals, verifies every `verbatim_quote` as an exact character-for-character substring of the client comment, rejects ungrounded candidates, and persists `feedback_analysis_batches` + `feedback_proposals`.
+- `GET /api/projects/{project_id}/feedback/batches` -> `FeedbackBatchListResponse`: Lists feedback batches (0 Gemini calls).
+- `GET /api/projects/{project_id}/feedback/batches/{batch_id}` -> `FeedbackBatchDetailResponse`: Returns batch metadata, source comments, and triaged proposals (0 Gemini calls).
+- `GET /api/projects/{project_id}/feedback/proposals` -> `FeedbackProposalListResponse`: Lists project feedback proposals (0 Gemini calls).
+- `PATCH /api/projects/{project_id}/feedback/proposals/{proposal_id}` -> `FeedbackProposalTriageResponse`: Transitions `owner_status` (`pending` | `accepted` | `edited` | `rejected`) via `public.triage_feedback_proposal`. Rejects unverified-quote acceptance; preserves previously saved `owner_edited_title`, `owner_edited_description`, `owner_confirmation_note`, and `linked_decision_id` during status-only `accepted`/`rejected`/`pending` transitions (Migration `013`).
+- `POST /api/projects/{project_id}/feedback/batches/{batch_id}/generate-draft` (`201 Created`) -> `FeedbackDraftGenerateResponse`: Validates `expected_project_version`, open draft conflicts (`OPEN_DRAFT_EXISTS` unless `replace_existing_draft: true`), and batch/target drift (`allow_stale_batch_rebase`), requests a compact wire delta from Gemini, applies deterministic semantic & provenance guards, and stores an unapproved draft revision with baseline snapshot and proposal lineage.
 
 ---
 

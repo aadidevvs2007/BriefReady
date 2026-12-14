@@ -147,3 +147,59 @@ When upgrading production to close the direct Supabase RPC bypass and enforce `b
 If Vercel must temporarily roll back to the older frontend build **after** Phase F:
 1. First set `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=true` on Render Oregon and wait for restart before rolling back Vercel so legacy review tokens continue working.
 2. Do **not** leave legacy `anon`/`authenticated` RPC grants (`004`) or `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=true` enabled permanently; re-verify and return `TURNSTILE_REVIEW_ALLOW_LEGACY_ANALYZE_TRANSITION=false` as soon as the updated frontend is restored.
+
+---
+
+## Step 7 — Client Feedback Intelligence (`007`–`013`) Controlled Rollout & Recovery
+
+Because the previous `main` backend sends `"schema_version"` in autosave `PATCH /projects` payloads while Migration `007` restricts `authenticated` column `UPDATE` privileges (and revokes `schema_version` update grants), running `007` while old `main` backend containers are serving live traffic will cause `403` autosave errors. Use the controlled maintenance-window rollout below.
+
+> [!IMPORTANT]
+> Never use `render.yaml` Blueprint sync against Oregon (`briefready-api-oregon`): Oregon uses `gemini-3.5-flash-lite` and `GEMINI_TIMEOUT_SECONDS=180.0`, while `render.yaml` retains legacy Singapore configuration.
+
+### 1. Preflight Before Touching Production
+- Run the offline migration check locally (never modifies any database):
+  ```bash
+  cd backend && python scripts/deployment_preflight.py --mode offline-repo
+  ```
+- Inspect live Supabase invariants inside a **read-only** transaction in Supabase SQL Editor:
+  ```bash
+  cd backend && python scripts/deployment_preflight.py --print-audit-sql
+  ```
+- Take a Supabase database backup/snapshot before running any migration.
+
+### 2. Controlled Maintenance-Window Rollout Sequence
+1. **Enable frontend & backend maintenance mode and drain old backend traffic:**
+   - Enable `NEXT_PUBLIC_MAINTENANCE_MODE=true` on Vercel (or deploy the maintenance screen) so users see the scheduled maintenance screen cleanly.
+   - Set `BRIEFREADY_MAINTENANCE_MODE=true` on Render Oregon and wait for the restart/cutover so all old backend traffic is drained and `/api/*` requests return HTTP `503 MAINTENANCE_MODE`, while `GET /health` returns HTTP `200` (`maintenance_mode: true`).
+2. **Apply Production Migration `007` as `postgres`:**
+   - Run [`supabase/migrations/007_immutable_project_revisions.sql`](../supabase/migrations/007_immutable_project_revisions.sql) (which creates `project_revisions`, backfills initial revisions, adds `public.create_cloud_project_with_initial_revision(...)`, and keeps transitional `current_revision_id` nullability and temporary `INSERT` compatibility until `008`).
+3. **Deploy the updated RC backend while maintenance remains enabled:**
+   - Deploy the updated Render Oregon backend with `BRIEFREADY_MAINTENANCE_MODE=true` still active, and confirm the rollout completed using `public.create_cloud_project_with_initial_revision(...)` across all project creation paths (`create`, `example`, `import`, `migrate`, conflict copies).
+4. **Apply Migration `008` strictly after the updated RC backend deployment:**
+   - Run [`supabase/migrations/008_enforce_project_revision_invariants.sql`](../supabase/migrations/008_enforce_project_revision_invariants.sql) as `postgres` to execute catch-up backfill, enforce `public.projects.current_revision_id NOT NULL`, and revoke direct `INSERT` on `public.projects`.
+5. **Apply Migrations `009` through `013` sequentially as `postgres`:**
+   - [`supabase/migrations/009_client_feedback_intelligence.sql`](../supabase/migrations/009_client_feedback_intelligence.sql)
+   - [`supabase/migrations/010_phase3_feedback_revision_lineage.sql`](../supabase/migrations/010_phase3_feedback_revision_lineage.sql)
+   - [`supabase/migrations/011_phase4_draft_baseline_and_review_metadata.sql`](../supabase/migrations/011_phase4_draft_baseline_and_review_metadata.sql)
+   - [`supabase/migrations/012_schema_capability_probe.sql`](../supabase/migrations/012_schema_capability_probe.sql)
+   - [`supabase/migrations/013_preserve_edited_proposal_on_accept.sql`](../supabase/migrations/013_preserve_edited_proposal_on_accept.sql) *(preserves saved owner edits on accept/reject transitions in `triage_feedback_proposal`)*
+6. **Reload PostgREST and run the live read-only invariant audit:**
+   - Execute `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor and run the `--print-audit-sql` query inside `BEGIN TRANSACTION READ ONLY; ... COMMIT;` verifying `all_capabilities_ready = true`, `bad_overload_count = 0`, `invalid_project_revision_pointers = 0`, `duplicate_open_draft_projects = 0`, `broken_feedback_proposal_provenance = 0`, and zero invalid hashes.
+7. **Verify backend readiness and required schema capabilities (maintenance still on):**
+   - Verify `GET /health` returns HTTP `200`.
+   - Verify `GET /ready` reports `"maintenance_mode": true`, `"database_schema_ready": true`, `"migration_012_ready": true`, `"redis_reachable": true`, and all required capability flags ready.
+8. **Disable backend maintenance, run smoke tests, then disable frontend maintenance:**
+   - Set `BRIEFREADY_MAINTENANCE_MODE=false` on Render Oregon, wait for restart, and verify `GET /ready` returns HTTP `200` (`"ready": true`, `"database_schema_ready": true`).
+   - Run authenticated API smoke tests (project creation, autosave, revision compare, feedback triage edit-save-accept, and draft generation).
+   - Set `NEXT_PUBLIC_MAINTENANCE_MODE=false` on Vercel, redeploy, and verify `/workspace`, `/projects`, `/brief`, `/review`, `/health`, and `/ready`.
+
+### 3. Non-Destructive Recovery Matrix (Never Drop Revision or Feedback User Data)
+- **Migration `007` succeeds, backend cutover fails:** Keep `BRIEFREADY_MAINTENANCE_MODE=true` / maintenance page active while resolving the Render deploy. Never drop `project_revisions`. Do **not** run `008` until the updated RC backend using `create_cloud_project_with_initial_revision(...)` is deployed. If temporary `main` rollback is unavoidable before `008` runs, grant temporary column privilege `GRANT UPDATE (schema_version) ON TABLE public.projects TO authenticated;` (trigger `sync_and_protect_project_row()` still blocks actual `schema_version` mutations) until new backend deploys, then deploy RC backend and run `008` → `013`.
+- **Migration `008` fails (`MIGRATION_008_INVARIANT_FAILED`):** Transaction rolls back atomically. Inspect anomalous `public.projects` rows (`current_revision_id IS NULL` or mismatched `readiness_classification`/`total_decisions`), repair row values forward, ensure only the updated RC backend is running, and re-run `008`.
+- **Migration `009` succeeds, `010` fails:** Keep `BRIEFREADY_MAINTENANCE_MODE=true` (and even with maintenance off, fail-closed feature gates block `/compare` and `/generate-draft` with `503 FEATURE_MIGRATION_PENDING` and consume zero Gemini quota). Fix `010`, re-run `010` → `011` → `012` → `013`.
+- **Migration `011`, `012`, or `013` fails:** Transaction rolls back atomically; feature gates and `/ready` fail closed (`503`). Fix SQL and re-run sequentially without touching prior `007`–`010` user records.
+- **PostgREST cache stale (`PGRST202` / `FEATURE_MIGRATION_PENDING`):** Execute `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor (or restart PostgREST in Supabase Project Settings → API). Backend auto-invalidates its short capability cache on `PGRST202`/`404` and recovers automatically.
+- **Backend `/ready` fails (`503`):** Inspect `checks` and `issues` in `/ready` response (`diagnostic_code`, `redis_reachable`, env flags) without exposing secrets; resolve missing env var, Redis issue, or pending migration before removing frontend maintenance mode.
+- **Frontend deployment fails:** Keep `NEXT_PUBLIC_MAINTENANCE_MODE=true` or roll back to prior compatible build on Vercel while backend remains in maintenance mode.
+- **Partial workflow error mid-session:** Revision draft and feedback tables remain immutable and idempotent (`STALE_DRAFT`, `OPEN_DRAFT_EXISTS`, `idx_prfl_one_approved_proposal`); inspect row state forward rather than deleting historical revisions.

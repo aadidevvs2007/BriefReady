@@ -1149,7 +1149,7 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
       readyState: el.readyState,
     }));
     expect(meta.readyState).toBeGreaterThanOrEqual(1);
-    expect(meta.duration).toBeGreaterThan(500);
+    expect(meta.duration).toBeGreaterThan(340);
 
     // Toggle CC captions -> textTracks becomes showing
     await page.getByTestId("tutorial-captions-toggle").click();
@@ -1171,17 +1171,17 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
       });
     }
 
-    // 4. Maximize -> same DOM element, dialog modal, 9 chapters, transcript, chapter jump
+    // 4. Maximize -> same DOM element, dialog modal, 12 chapters, transcript, chapter jump
     await page.getByTestId("tutorial-maximize-btn").click();
     const dialog = page.getByTestId("tutorial-maximized-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute("role", "dialog");
-    await expect(page.getByTestId("tutorial-chapters-list").locator("button")).toHaveCount(9);
+    await expect(page.getByTestId("tutorial-chapters-list").locator("button")).toHaveCount(12);
     await expect(page.getByTestId("tutorial-transcript-panel")).toBeVisible();
 
     await page.getByTestId("tutorial-chapter-btn-ch5").click();
     const ch5Time = await video.evaluate((el: HTMLVideoElement) => el.currentTime);
-    expect(ch5Time).toBeGreaterThan(200);
+    expect(ch5Time).toBeGreaterThan(120);
     await expect
       .poll(async () =>
         video.evaluate((el: HTMLVideoElement) => !el.seeking && el.readyState >= 2)
@@ -1336,7 +1336,7 @@ test.describe("BriefReady End-to-End Full-Stack Verification", () => {
     await page.getByTestId("tutorial-maximize-btn").click();
     await page.getByTestId("tutorial-chapter-btn-ch8").click();
     const ch8Time = await page.getByTestId("tutorial-video-element").evaluate((v: HTMLVideoElement) => v.currentTime);
-    expect(ch8Time).toBeGreaterThan(400);
+    expect(ch8Time).toBeGreaterThan(190);
     await page.keyboard.press("Escape");
     await page.getByTestId("tutorial-close-btn").click();
 

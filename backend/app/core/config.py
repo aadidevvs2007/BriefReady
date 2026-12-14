@@ -87,9 +87,10 @@ class Settings(BaseSettings):
     allowed_hosts: str = "localhost,127.0.0.1"
     trust_proxy_headers: bool = False
 
-    # Pre-migration maintenance mode controls (migration-independent)
+    # Operations & staged rollout hardening
     briefready_maintenance_mode: bool = False
     briefready_maintenance_message: str = ""
+    schema_capability_cache_ttl_seconds: float = 15.0
 
     # Supabase Auth & Cloud Persistence settings
     supabase_url: str = ""
@@ -312,7 +313,9 @@ def validate_review_gateway_configuration(settings: Settings) -> tuple[bool, str
 
 
 def validate_production_readiness(
-    settings: Settings, redis_reachable: bool
+    settings: Settings,
+    redis_reachable: bool,
+    database_capabilities: Dict[str, object] | None = None,
 ) -> Dict[str, object]:
     """Evaluate overall production security readiness without leaking secrets."""
     gemini_ok, gemini_msg = validate_gemini_configuration(settings)
@@ -331,6 +334,18 @@ def validate_production_readiness(
     cors_ok = (not settings.is_production) or bool(settings.cors_origins)
     hosts_ok = (not settings.is_production) or bool(settings.allowed_hosts_list)
     maintenance_active = bool(settings.briefready_maintenance_mode)
+
+    db_schema_ok = True
+    migration_012_ready: bool | None = None
+    db_schema_check_value: bool | None = None
+    capability_flags: Dict[str, bool] = {}
+    if database_capabilities is not None:
+        migration_012_ready = bool(database_capabilities.get("probe_available"))
+        db_schema_ok = bool(database_capabilities.get("all_capabilities_ready"))
+        db_schema_check_value = db_schema_ok
+        raw_stages = database_capabilities.get("stages")
+        if isinstance(raw_stages, dict):
+            capability_flags = {str(k): bool(v) for k, v in raw_stages.items()}
 
     missing_or_unready: List[str] = []
     if maintenance_active:
@@ -359,6 +374,13 @@ def validate_production_readiness(
         missing_or_unready.append("FRONTEND_ORIGIN must specify non-wildcard origin(s) in production.")
     if not hosts_ok:
         missing_or_unready.append("ALLOWED_HOSTS must specify trusted host(s) in production.")
+    if settings.is_production and database_capabilities is not None and not db_schema_ok:
+        diag_code = str(
+            database_capabilities.get("diagnostic_code") or "FEATURE_MIGRATION_PENDING"
+        )
+        missing_or_unready.append(
+            f"Database schema capabilities are incomplete ({diag_code}). Apply pending migrations and reload PostgREST schema cache."
+        )
 
     ready = (
         not maintenance_active
@@ -370,9 +392,10 @@ def validate_production_readiness(
         and review_gateway_ok
         and cors_ok
         and hosts_ok
+        and ((not settings.is_production) or db_schema_ok)
     )
 
-    return {
+    payload: Dict[str, object] = {
         "ready": ready,
         "maintenance_mode": maintenance_active,
         "app_env": settings.app_env,
@@ -388,9 +411,14 @@ def validate_production_readiness(
             "allowed_hosts_configured": hosts_ok,
             "supabase_auth_configured": settings.supabase_auth_configured,
             "supabase_cloud_configured": settings.supabase_cloud_configured,
+            "database_schema_ready": db_schema_check_value,
+            "migration_012_ready": migration_012_ready,
         },
         "issues": missing_or_unready,
     }
+    if capability_flags:
+        payload["capabilities"] = capability_flags
+    return payload
 
 
 @lru_cache(maxsize=1)
