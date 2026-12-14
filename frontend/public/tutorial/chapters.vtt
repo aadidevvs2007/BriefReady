@@ -1,45 +1,49 @@
 WEBVTT
 
 1
-00:00:00.000 --> 00:00:49.491
-1. Local Demo Setup & Original Brief
+00:00:00.000 --> 00:00:47.280
+1. Introduction & Project Creation
 
 2
-00:00:49.491 --> 00:01:18.960
-2. Editing the Project Brief & Deliverables
+00:00:47.280 --> 00:01:30.599
+2. Evidence, Clarifications & Decision Ledger
 
 3
-00:01:18.960 --> 00:02:10.385
-3. Requirements, Clarifications & Decision Ledger
+00:01:30.599 --> 00:02:06.011
+3. Scope Risk, Readiness & Traceability
 
 4
-00:02:10.385 --> 00:02:51.087
-4. Scope Risk & Readiness Analysis
+00:02:06.011 --> 00:02:29.591
+4. Editable Brief, Deliverables & Manual Protection
 
 5
-00:02:51.087 --> 00:03:25.656
-5. Sharing a Scoped Client Review Link
+00:02:29.591 --> 00:02:54.556
+5. Client Review Link & Frozen Snapshot
 
 6
-00:03:25.656 --> 00:04:02.918
-6. Submitting Client Feedback via Review Portal
+00:02:54.556 --> 00:03:17.136
+6. Client Feedback Submission
 
 7
-00:04:02.918 --> 00:04:40.006
-7. Analysing Client Feedback
+00:03:17.136 --> 00:03:38.316
+7. Feedback Intelligence & Provenance
 
 8
-00:04:40.006 --> 00:05:21.489
-8. Triaging Proposals & Guardrail Distinction
+00:03:38.316 --> 00:04:17.498
+8. Proposal Triage, Editing & Guardrails
 
 9
-00:05:21.489 --> 00:05:48.884
-9. Generating an Updated Brief Draft Safely
+00:04:17.498 --> 00:04:42.312
+9. Safe Draft Generation & Replacement
 
 10
-00:05:48.884 --> 00:06:30.031
-10. Revision Comparison & Proposal Provenance
+00:04:42.312 --> 00:05:08.871
+10. Comparison, Provenance & Owner Approval
 
 11
-00:06:30.031 --> 00:07:12.038
-11. Approving Revisions, History & Restoration
+00:05:08.871 --> 00:05:42.299
+11. Immutable History, Link Replacement & Export
+
+12
+00:05:42.299 --> 00:05:59.880
+12. Privacy, Grounding & Approval Safeguards

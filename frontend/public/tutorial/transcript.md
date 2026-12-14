@@ -1,113 +1,132 @@
-# BriefReady Walkthrough v2 Transcript
+# BriefReady Walkthrough v3 Transcript
 
-Complete chapter-by-chapter transcript synchronized with `briefready-walkthrough-v2.mp4`.
+Complete chapter-by-chapter transcript synchronized with `briefready-walkthrough-v3.mp4`.
+
+> **Version history note:** Tutorial v3 supersedes walkthrough v2 (`7450e13`, 11 chapters, `07:12`) and expands coverage to include safe open-draft replacement, bidirectionally restored revisions, review-link revocation/replacement, brief `.md`/`.txt`/`.docx` export, and saved-edit preservation on accept triage. Tutorial v2 remains preserved cleanly in Git history at commit `7450e13`.
 
 ## Chapters
 
-- **[00:00] 1. Local Demo Setup & Original Brief** (00:49)
-- **[00:49] 2. Editing the Project Brief & Deliverables** (00:29)
-- **[01:19] 3. Requirements, Clarifications & Decision Ledger** (00:51)
-- **[02:10] 4. Scope Risk & Readiness Analysis** (00:41)
-- **[02:51] 5. Sharing a Scoped Client Review Link** (00:35)
-- **[03:26] 6. Submitting Client Feedback via Review Portal** (00:37)
-- **[04:03] 7. Analysing Client Feedback** (00:37)
-- **[04:40] 8. Triaging Proposals & Guardrail Distinction** (00:41)
-- **[05:21] 9. Generating an Updated Brief Draft Safely** (00:27)
-- **[05:49] 10. Revision Comparison & Proposal Provenance** (00:41)
-- **[06:30] 11. Approving Revisions, History & Restoration** (00:42)
+- **[00:00] 1. Introduction & Project Creation** (00:47)
+- **[00:47] 2. Evidence, Clarifications & Decision Ledger** (00:43)
+- **[01:31] 3. Scope Risk, Readiness & Traceability** (00:35)
+- **[02:06] 4. Editable Brief, Deliverables & Manual Protection** (00:24)
+- **[02:30] 5. Client Review Link & Frozen Snapshot** (00:25)
+- **[02:55] 6. Client Feedback Submission** (00:23)
+- **[03:17] 7. Feedback Intelligence & Provenance** (00:21)
+- **[03:38] 8. Proposal Triage, Editing & Guardrails** (00:39)
+- **[04:17] 9. Safe Draft Generation & Replacement** (00:25)
+- **[04:42] 10. Comparison, Provenance & Owner Approval** (00:27)
+- **[05:09] 11. Immutable History, Link Replacement & Export** (00:33)
+- **[05:42] 12. Privacy, Grounding & Approval Safeguards** (00:18)
 
 ---
 
-## 1. Local Demo Setup & Original Brief (00:00)
+## 1. Introduction & Project Creation (00:00)
 
-*Signing into the local BriefReady walkthrough workspace, reviewing the LOCAL DEMO notice, and inspecting Revision 1 of the pre-seeded demo project.*
+*Launching BriefReady in Local Demo mode, signing in, creating a clinic website project, and inspecting initial analysis.*
 
-**[00:00]** Welcome to the updated BriefReady walkthrough. We are running BriefReady locally on localhost port three thousand in Local Demo mode, which you can see clearly in the header badge, status bar, and top disclosure strip.
+**[00:00]** Welcome to BriefReady version three. BriefReady turns messy, informal client requests into verified requirements, governed decisions, and auditable project briefs.
 
-**[00:16]** In this local demonstration environment, cloud storage uses an in-memory project store rather than PostgreSQL, and client feedback decomposition and draft brief generation use deterministic demo responses rather than live Google Gemini.
+**[00:12]** We are running completely offline in Local Demo mode on localhost, using an in-memory project store and deterministic demo responders with zero live Gemini calls.
 
-**[00:32]** After signing in to the Project Library, we open our pre-seeded demonstration workspace, Meridian Physiotherapy Portal, and inspect Stage five, Project Brief, alongside Revision one, Initial Approved Revision.
+**[00:23]** After signing in to the Project Library, we start a new workspace for Meridian Physiotherapy Clinic, enter the client request, confirm processing, and run analysis.
 
-## 2. Editing the Project Brief & Deliverables (00:49)
+**[00:35]** Stage one immediately separates confirmed scope like responsive pages and services overview from unclear scope like online booking, online payments, and urgent ASAP timing.
 
-*Reviewing and editing the project brief sections and deliverables checklist while protecting manual changes.*
+## 2. Evidence, Clarifications & Decision Ledger (00:47)
 
-**[00:49]** Chapter two: Project Brief and Deliverables. Here in Stage five, the generated brief keeps client-confirmed scope cleanly separated from unresolved items marked to be confirmed.
+*Verifying exact verbatim quotes, authoring client questions, and enforcing the Decision Ledger confirmation gate.*
 
-**[01:03]** You can refine brief sections like Project Overview and Constraints, update deliverable hour estimates, or add custom deliverables. Manual edits and checklist checkmarks are preserved across future rebuilds.
+**[00:47]** Switching to the Evidence tab highlights the exact verbatim substring behind each extracted requirement in the original request—never paraphrased or invented.
 
-## 3. Requirements, Clarifications & Decision Ledger (01:19)
+**[00:57]** In Stage two, Clarifications turns missing details and vague phrases into prioritised client questions while keeping internal developer notes isolated.
 
-*Verifying verbatim client quotes, prioritizing clarification questions, and governing decisions with confirmation guardrails.*
+**[01:07]** Stage three is the Decision Ledger. Notice the confirmation guardrail: trying to mark a decision Confirmed without written client confirmation text is rejected immediately.
 
-**[01:19]** Chapter three: Requirements, Clarifications, and the Decision Ledger. In Stage one, Analyse and Review, clicking any requirement highlights its exact verbatim evidence phrase inside the original client request, alongside detected contradictions and missing decisions.
+**[01:19]** Once real client direction is recorded, we explicitly confirm the resolved decision while keeping branding, booking rules, and payment gateway questions open.
 
-**[01:39]** In Stage two, Clarifications, missing information and ambiguous wording become prioritized client questions, keeping internal developer notes separate from client-facing wording.
+## 3. Scope Risk, Readiness & Traceability (01:31)
 
-**[01:52]** Stage three, Decision Ledger, tracks every scope decision across six explicit states. Notice the confirmation guardrail: attempting to mark an unresolved decision Confirmed without actual client confirmation text is blocked immediately.
+*Inspecting weighted deterministic 0–100 readiness scoring, blocker caps, approved traceability links, and scope impact previews.*
 
-## 4. Scope Risk & Readiness Analysis (02:10)
+**[01:31]** Stage four computes deterministic Readiness from zero to one hundred across Scope Clarity at thirty-five percent, Decision Completeness at thirty, Dependencies at twenty, and Delivery at fifteen.
 
-*Evaluating deterministic 0–100 completeness weights, high-severity blocker caps, traceability approvals, and scope impact previews.*
+**[01:44]** Open blockers cap readiness automatically. Below, Requirement Traceability links requirements, risks, and deliverables so you can approve dependencies cleanly.
 
-**[02:10]** Chapter four: Stage four, Scope Risk and Readiness. BriefReady calculates a transparent deterministic score from zero to one hundred across Scope Clarity at thirty-five percent, Decision Completeness at thirty percent, Dependency Resolution at twenty percent, and Delivery Definition at fifteen percent.
+**[01:56]** Before changing agreed scope, the Scope Impact Simulator traces downstream deliverables and lets you cancel safely without mutating the baseline.
 
-**[02:33]** Open high-severity blockers cap readiness so unresolved risks cannot look falsely ready. Below the risk register, Requirement Traceability and Scope Impact let you approve requirement-to-deliverable links and simulate ripple effects before modifying scope.
+## 4. Editable Brief, Deliverables & Manual Protection (02:06)
 
-## 5. Sharing a Scoped Client Review Link (02:51)
+*Customizing brief overview text, deliverable hour estimates, custom checklist items, and saving Revision 1.*
 
-*Previewing the allowlisted snapshot and generating a scoped one-time client review fragment URL.*
+**[02:06]** In Stage five, the Project Brief separates confirmed scope from open questions marked To be confirmed. Owners can edit overview sections cleanly.
 
-**[02:51]** Chapter five: Sharing a Client Review Link. Back in Stage five, Project Brief, click Share for review. Before sending anything, Preview Client View shows the exact frozen allowlisted snapshot your client will see—internal developer notes and risk internals remain excluded.
+**[02:17]** We also refine deliverable hour estimates, add a custom deliverable, and save cloud Revision one. Manual edits and checklist selections stay protected across future updates.
 
-**[03:13]** Clicking Create Review Link issues a scoped fourteen-day review URL carrying the capability token in the fragment hash, backed by a SHA-two-fifty-six token hash in project storage.
+## 5. Client Review Link & Frozen Snapshot (02:30)
 
-## 6. Submitting Client Feedback via Review Portal (03:26)
+*Previewing the strict allowlisted client view and creating a scoped hash-protected fragment link.*
 
-*Opening the review link in a separate unauthenticated browser context and submitting multi-point change requests.*
+**[02:30]** To collect structured client feedback, click Share for review and Preview Client View. Only allowlisted scope items appear; internal notes and risk internals remain excluded.
 
-**[03:26]** Chapter six: Submitting Client Feedback. Opening the review link in a separate unauthenticated browser context immediately extracts and scrubs the raw token from the address bar while displaying only the frozen version-one snapshot.
+**[02:42]** Create Review Link issues a fourteen-day capability link carrying its token in the URL fragment, while storage saves only an S H A two-fifty-six hash of the frozen version-one snapshot.
 
-**[03:42]** Our client reviewer, Doctor Maya Lin, chooses Request changes and enters a four-point comment requesting a CSV appointment export, moving launch to June thirty, keeping mobile browser support unchanged, and adding automated WhatsApp reminders, then submits the response cleanly.
+## 6. Client Feedback Submission (02:55)
 
-## 7. Analysing Client Feedback (04:03)
+*Opening the review link in an unauthenticated browser session, verifying token scrubbing, and submitting clinic feedback.*
 
-*Returning to the owner workspace, loading submitted client responses, and extracting quote-verified atomic proposals.*
+**[02:55]** Opening the review URL in a separate unauthenticated browser immediately stores the token in session storage and scrubs it from the address bar.
 
-**[04:03]** Chapter seven: Analysing Feedback in the Owner Workspace. Back on Stage five, clicking Refresh Status loads the persisted client response into Client Feedback Intelligence.
+**[03:04]** Clinic coordinator Doctor Maya Lin selects Request changes and details booking steps, a Razorpay preference, five website pages, clinic photos, and an optional SMS campaign idea.
 
-**[04:17]** We select the submission, acknowledge the AI disclosure, and explicitly click Analyse Feedback. In this Local Demo environment, the deterministic demo analyzer decomposes the multi-point comment into four atomic change proposals, each anchored to its verified verbatim quote and side-by-side source comment provenance.
+## 7. Feedback Intelligence & Provenance (03:17)
 
-## 8. Triaging Proposals & Guardrail Distinction (04:40)
+*Loading client responses in the owner brief and decomposing them into quote-verified atomic proposals.*
 
-*Accepting, editing, and rejecting individual proposals while clarifying that proposal acceptance does not confirm a Decision Ledger entry.*
+**[03:17]** Back in the owner workspace, clicking Refresh Status loads Doctor Maya Lin's persisted response inside Client Feedback Intelligence.
 
-**[04:40]** Chapter eight: Proposal Triage. Now the project owner reviews each suggestion individually: we accept the CSV export deliverable, edit the launch timeline proposal to clarify our June thirty milestone target, accept the mobile no-change confirmation, and reject the automated WhatsApp reminder expansion.
+**[03:26]** After acknowledging processing, Analyse Feedback runs the local demo decomposer, producing five atomic proposals—each anchored side-by-side to a verified verbatim quote.
 
-**[05:03]** Important guardrail: accepting a proposal in Feedback Intelligence only stages it for a draft brief update—accepting a proposal does not itself mean the client confirmed a formal Decision Ledger decision, which still requires recorded client confirmation wording.
+## 8. Proposal Triage, Editing & Guardrails (03:38)
 
-## 9. Generating an Updated Brief Draft Safely (05:21)
+*Accepting booking and pages proposals, editing the Razorpay preference proposal, saving edits before accepting, and rejecting out-of-scope campaigns.*
 
-*Generating Draft Revision 2 without silently overwriting the active approved project brief.*
+**[03:38]** Remember: accepting a feedback proposal stages a brief update, not a confirmed Decision Ledger entry. First we accept the appointment booking workflow proposal.
 
-**[05:21]** Chapter nine: Safe Draft Generation. Confirming processing and clicking Generate Updated Brief Draft computes bounded scope deltas against our saved working state and saves the result as Draft Revision two, Pending Owner Approval.
+**[03:50]** Next, for online payments, we click Edit, clarify that Razorpay is a stated preference pending final gateway selection and merchant onboarding, click Save Edit, and then click Accept.
 
-**[05:38]** Notice that our existing approved brief overview and workspace remain completely untouched and were never silently overwritten while this draft waits for review.
+**[04:04]** BriefReady preserves our saved edits cleanly on acceptance. We then accept the five website pages, accept clinic photo clarification, and reject the out-of-scope SMS promotional blasts.
 
-## 10. Revision Comparison & Proposal Provenance (05:49)
+## 9. Safe Draft Generation & Replacement (04:17)
 
-*Inspecting side-by-side brief diffs, readiness deltas, applied vs skipped proposals, and verbatim client quotes.*
+*Generating Draft Revision 2 without altering Revision 1, then safely replacing the open draft as Revision 3.*
 
-**[05:49]** Chapter ten: Revision Comparison and Provenance. Clicking Review Changes and Approve opens the Revision Comparison dialog showing exact baseline-versus-draft differences, including the deterministic readiness change from fifty-four to fifty-eight and the added CSV export requirement and deliverable.
+**[04:17]** With four verified proposals staged, clicking Generate Updated Brief Draft validates proposal provenance and creates Draft Revision two, Pending Owner Approval—leaving Revision one untouched.
 
-**[06:10]** Scrolling down reveals complete Feedback Proposal Provenance: both the accepted CSV export and owner-edited launch target appear as Applied Proposals with verified client quotes, while the unchanged mobile confirmation is transparently listed under Skipped Proposals with code NO APPLIED DELTA.
+**[04:30]** If you adjust wording and regenerate while a draft is open, BriefReady prevents silent overwrites and lets you choose Discard Existing Draft and Regenerate to produce Draft Revision three safely.
 
-## 11. Approving Revisions, History & Restoration (06:30)
+## 10. Comparison, Provenance & Owner Approval (04:42)
 
-*Approving Draft Revision 2, reviewing immutable history, restoring Revision 1 safely as Revision 3, and keeping all prior revisions intact.*
+*Verifying exact canonical baseline hashes, inspecting scoped requirement and decision diffs, and approving Revision 3.*
 
-**[06:30]** Chapter eleven: Approval, History, and Restoration. Satisfied with the comparison, we click Approve Draft and Make Current, locking Revision two as an immutable approved milestone and updating the brief and readiness score.
+**[04:42]** Clicking Review Draft Changes verifies the exact canonical baseline hash and opens side-by-side comparison. Booking workflow is confirmed while online payments stay Unclear with Razorpay preference preserved.
 
-**[06:46]** In Immutable Revision History, both Revision one and Revision two remain preserved permanently. Clicking Restore on Revision one safely creates Revision three, Restored from Revision one, without erasing any previous milestone.
+**[04:56]** The five core pages and unconfirmed branding clarification appear cleanly alongside verbatim quote provenance. Clicking Approve Draft and Make Current locks Revision three as our approved milestone.
 
-**[07:03]** That completes the end-to-end BriefReady scoping and client feedback revision workflow. Thanks for watching.
+## 11. Immutable History, Link Replacement & Export (05:09)
+
+*Restoring revisions non-destructively in both directions, revoking outdated review links, issuing an updated link, and exporting deliverables.*
+
+**[05:09]** Inside Immutable Revision History, restoring Revision one creates approved Revision four without erasing history, and restoring Revision three cleanly brings back Revision five.
+
+**[05:20]** In Share for review, the earlier version-one link is automatically flagged Outdated Snapshot. We revoke it and issue a fresh review link pointing to Revision five.
+
+**[05:31]** Finally, Export Brief downloads the finalized brief as Markdown, Plain Text, or Word Docx alongside complete JSON backups and reports.
+
+## 12. Privacy, Grounding & Approval Safeguards (05:42)
+
+*Summarizing evidence grounding, canonical baseline integrity, and explicit separation of feedback vs formal client approval.*
+
+**[05:42]** Every step in BriefReady keeps accountability crystal clear: client comments never auto-confirm decisions, edits and baselines are hash-verified, and manual work stays protected.
+
+**[05:55]** Thanks for watching the BriefReady version three walkthrough.

@@ -21,6 +21,7 @@ import {
   TUTORIAL_CHAPTERS,
   TUTORIAL_CHAPTERS_SRC,
   TUTORIAL_DURATION_SECONDS,
+  TUTORIAL_THUMBNAIL_SRC,
   TUTORIAL_VIDEO_SRC,
   getActiveTutorialChapter,
 } from "@/lib/tutorialChapters";
@@ -383,6 +384,7 @@ export function TutorialPlayer() {
                   tabIndex={isCollapsed ? -1 : undefined}
                   data-testid="tutorial-video-element"
                   src={TUTORIAL_VIDEO_SRC}
+                  poster={TUTORIAL_THUMBNAIL_SRC}
                   preload="metadata"
                   playsInline
                   controls={isMax}
