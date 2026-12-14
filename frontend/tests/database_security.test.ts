@@ -3637,4 +3637,120 @@ describe("Supabase Migration PostgreSQL Security, Privileges, Triggers & RLS", (
     );
     expect(tamperedHash.rows[0].h).not.toBe(baseHash);
   });
+
+  it("PRE_MIGRATION_READONLY_AUDIT_SQL runs on 001-006 schema without 007-013 objects and flags 007 backfill defects", async () => {
+    for (const migPath of [
+      MIGRATION_004_PATH,
+      MIGRATION_005_PATH,
+      MIGRATION_006_PATH,
+    ]) {
+      await db.exec(readFileSync(migPath, "utf8"));
+    }
+    await db.query(`insert into auth.users (id, email) values ($1, 'owner@example.com');`, [
+      USER_A_ID,
+    ]);
+
+    const preflightServicePath = path.resolve(
+      __dirname,
+      "../../backend/app/services/deployment_preflight.py"
+    );
+    const serviceSrc = readFileSync(preflightServicePath, "utf8");
+    const preMatch = serviceSrc.match(/PRE_MIGRATION_READONLY_AUDIT_SQL = """([\s\S]*?)"""\.strip\(\)/);
+    const postMatch = serviceSrc.match(/HOSTED_READONLY_AUDIT_SQL = """([\s\S]*?)"""\.strip\(\)/);
+    expect(preMatch?.[1]).toBeTruthy();
+    expect(postMatch?.[1]).toBeTruthy();
+
+    const preAuditSql = preMatch![1].trim();
+    const postAuditSql = postMatch![1].trim();
+
+    // Post-migration audit must fail against 001-006 because 007-013 objects do not exist yet.
+    await expect(db.query(postAuditSql)).rejects.toThrow();
+
+    // Seed one clean 001-006 project and one review link/response pair.
+    const cleanState = {
+      projectTitle: "Clean Baseline",
+      analysis: { project_type: "Web App", scope: { summary: "Clean", in_scope: ["Auth"], out_of_scope: [] } },
+      checklist: [],
+      decisionLedger: [
+        { id: "DEC-001", topic: "Hosting", summary: "AWS", status: "Unresolved" },
+        { id: "DEC-002", topic: "Auth", summary: "Email", status: "Confirmed" },
+      ],
+    };
+    const cleanLinkHash = "a".repeat(64);
+    await db.query(
+      `insert into public.projects (
+         id, owner_id, project_name, project_type, snippet,
+         schema_version, version, readiness_score, readiness_classification,
+         unresolved_decisions, total_decisions, is_example, state
+       ) values ($1, $2, 'Clean Baseline', 'Web App', 'Clean', 1, 1, 72, 'Ready for Estimation', 1, 2, false, $3::jsonb);`,
+      ["proj-clean-006", USER_A_ID, JSON.stringify(cleanState)]
+    );
+    await db.query(
+      `insert into public.client_review_links (
+         id, project_id, owner_id, token_hash, snapshot_version, snapshot_hash, snapshot_payload, status, expires_at
+       ) values ('crl-clean', 'proj-clean-006', $1, $2, 1, $3, '{}'::jsonb, 'pending', now() + interval '7 days');`,
+      [USER_A_ID, "b".repeat(64), cleanLinkHash]
+    );
+    await db.query(
+      `insert into public.client_review_responses (
+         id, review_link_id, project_id, snapshot_hash, response_type, client_display_name, comment, target_item_type
+       ) values ('crr-clean', 'crl-clean', 'proj-clean-006', $1, 'comment', 'Client', 'Looks clear overall.', 'overall');`,
+      [cleanLinkHash]
+    );
+
+    const runAuditReadOnly = async () => {
+      await db.exec("begin transaction read only;");
+      try {
+        const res = await db.query<Record<string, unknown>>(preAuditSql);
+        await db.exec("commit;");
+        return res.rows[0];
+      } catch (err) {
+        await db.exec("rollback;");
+        throw err;
+      }
+    };
+
+    const cleanReport = await runAuditReadOnly();
+    expect(cleanReport.sha256_builtin_available).toBe(true);
+    expect(Number(cleanReport.baseline_rls_forced_table_count)).toBe(4);
+    expect(Number(cleanReport.baseline_function_count)).toBe(4);
+    expect(Number(cleanReport.bad_pre_migration_overload_count)).toBe(0);
+    expect(Number(cleanReport.invalid_project_backfill_fields)).toBe(0);
+    expect(Number(cleanReport.projects_exceeding_007_text_limits)).toBe(0);
+    expect(Number(cleanReport.projects_failing_007_coherence_guard)).toBe(0);
+    expect(Number(cleanReport.projects_needing_007_backfill_normalization)).toBe(0);
+    expect(Number(cleanReport.invalid_pre_migration_hash_candidates)).toBe(0);
+    expect(Number(cleanReport.orphaned_client_review_links)).toBe(0);
+    expect(Number(cleanReport.mismatched_client_review_responses)).toBe(0);
+
+    // Seed 007-breaking rows allowed under 001-006 (>200-char project_type/snippet + coherence mismatch + response hash drift).
+    const over200Type = "T".repeat(205);
+    await db.query(
+      `insert into public.projects (
+         id, owner_id, project_name, project_type, snippet,
+         schema_version, version, readiness_score, readiness_classification,
+         unresolved_decisions, total_decisions, is_example, state
+       ) values ($1, $2, 'Long Type Row', $3, $4, 1, 1, 90, 'Needs Clarification', 1, 5, false, $5::jsonb);`,
+      ["proj-bad-006", USER_A_ID, over200Type, "S".repeat(210), JSON.stringify(cleanState)]
+    );
+    await db.query(
+      `insert into public.client_review_responses (
+         id, review_link_id, project_id, snapshot_hash, response_type, client_display_name, comment, target_item_type
+       ) values ('crr-mismatch', 'crl-clean', 'proj-clean-006', $1, 'comment', 'Client', 'Stale snapshot ref.', 'overall');`,
+      ["c".repeat(64)]
+    );
+
+    const dirtyReport = await runAuditReadOnly();
+    expect(Number(dirtyReport.projects_exceeding_007_text_limits)).toBe(1);
+    expect(Number(dirtyReport.projects_failing_007_coherence_guard)).toBe(1);
+    expect(Number(dirtyReport.projects_needing_007_backfill_normalization)).toBe(1);
+    expect(Number(dirtyReport.mismatched_client_review_responses)).toBe(1);
+
+    // Verify 007 fails while the >200-char row exists, then rollback and verify it succeeds once cleaned.
+    await expect(db.exec(readFileSync(MIGRATION_007_PATH, "utf8"))).rejects.toThrow();
+    await db.exec("rollback;");
+    await db.query(`delete from public.projects where id = 'proj-bad-006';`);
+    await db.query(`delete from public.client_review_responses where id = 'crr-mismatch';`);
+    await db.exec(readFileSync(MIGRATION_007_PATH, "utf8"));
+  });
 });
