@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     allowed_hosts: str = "localhost,127.0.0.1"
     trust_proxy_headers: bool = False
 
+    # Pre-migration maintenance mode controls (migration-independent)
+    briefready_maintenance_mode: bool = False
+    briefready_maintenance_message: str = ""
+
     # Supabase Auth & Cloud Persistence settings
     supabase_url: str = ""
     supabase_publishable_key: str = ""
@@ -326,8 +330,13 @@ def validate_production_readiness(
     review_gateway_ok = (not settings.is_production) or review_gateway_flag
     cors_ok = (not settings.is_production) or bool(settings.cors_origins)
     hosts_ok = (not settings.is_production) or bool(settings.allowed_hosts_list)
+    maintenance_active = bool(settings.briefready_maintenance_mode)
 
     missing_or_unready: List[str] = []
+    if maintenance_active:
+        missing_or_unready.append(
+            "Service is temporarily in controlled maintenance mode."
+        )
     if not gemini_ok:
         missing_or_unready.append(gemini_msg)
     if not turnstile_ok:
@@ -352,7 +361,8 @@ def validate_production_readiness(
         missing_or_unready.append("ALLOWED_HOSTS must specify trusted host(s) in production.")
 
     ready = (
-        gemini_ok
+        not maintenance_active
+        and gemini_ok
         and turnstile_ok
         and redis_ok
         and hmac_ok
@@ -364,6 +374,7 @@ def validate_production_readiness(
 
     return {
         "ready": ready,
+        "maintenance_mode": maintenance_active,
         "app_env": settings.app_env,
         "checks": {
             "gemini_configured": gemini_ok,

@@ -20,6 +20,8 @@ import {
 } from "@/lib/api";
 import { TurnstileWidget } from "@/components/intake/TurnstileWidget";
 import { ScopeSnapshotDocument } from "@/components/review/ScopeSnapshotDocument";
+import { MaintenanceScreen } from "@/components/status/MaintenanceScreen";
+import { isFrontendMaintenanceMode } from "@/lib/maintenance";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -113,6 +115,13 @@ function reviewLinkStatusMeta(status: ReviewLinkStoredStatus): {
 }
 
 export function ClientReviewPortal() {
+  if (isFrontendMaintenanceMode()) {
+    return <MaintenanceScreen />;
+  }
+  return <ClientReviewPortalContent />;
+}
+
+function ClientReviewPortalContent() {
   const analysisCtx = useOptionalAnalysis();
   const isBackendReady = analysisCtx ? analysisCtx.coreBackendReady : true;
   const turnstileEnabled = Boolean(
