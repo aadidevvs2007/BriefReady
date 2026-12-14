@@ -166,10 +166,11 @@ export function Navbar({ inAppShell = false }: { inAppShell?: boolean }) {
 
               <button
                 type="button"
+                aria-label="Open BriefReady Guide"
                 onClick={() => setOnboardingOpen(true)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-800 transition-colors hover:border-indigo-300 hover:bg-indigo-100/80 hover:text-indigo-900 active:bg-indigo-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
               >
-                <HelpCircle className="h-3.5 w-3.5" />
+                <HelpCircle className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
                 <span className="hidden sm:inline">Guide</span>
               </button>
             </>

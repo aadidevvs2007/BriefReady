@@ -32,6 +32,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <Navbar inAppShell />
       <CloudSyncBanner />
       <OnboardingGuideModal />
+      <TutorialPlayer />
       {inWorkspace ? (
         <div className="mx-auto flex min-h-[calc(100vh-53px)] max-w-[1440px] flex-col md:flex-row">
           <WorkspaceSidebar />
@@ -40,7 +41,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ) : (
         children
       )}
-      <TutorialPlayer />
     </StartupGate>
   );
 }
